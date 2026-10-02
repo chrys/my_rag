@@ -205,3 +205,22 @@ class AxialTaxonomyTag(models.Model):
 
     def __str__(self) -> str:
         return f"{self.label} ({self.name})"
+
+    @classmethod
+    def seed_default_tags(cls, project=None) -> list["AxialTaxonomyTag"]:
+        """
+        Seeds default axial taxonomy tags for a project or as global defaults.
+        """
+        seeded = []
+        for name, label, description in cls.DEFAULT_TAGS:
+            tag, _ = cls.objects.get_or_create(
+                project=project,
+                name=name,
+                defaults={
+                    "label": label,
+                    "description": description,
+                    "is_default": True,
+                },
+            )
+            seeded.append(tag)
+        return seeded

@@ -16,7 +16,7 @@
   - **Files:** `src/apps/telemetry/models.py`
   - **Scope:** Small (1 file)
 
-- [ ] **Task 1.3: Generate Database Migrations & Default Taxonomy Seeder**
+- [x] **Task 1.3: Generate Database Migrations & Default Taxonomy Seeder**
   - **Description:** Run `makemigrations telemetry` to create initial schema migrations. Add a migration or post-migrate signal to seed the 5 default axial taxonomy tags (`hallucinated_tool_arg`, `ignored_system_prompt`, `retrieval_miss`, `infinite_loop_max_turns`, `context_truncation`).
   - **Acceptance:** Migrations apply cleanly on SQLite and PostgreSQL. Default axial tags are created upon project creation or migration.
   - **Verify:** `python manage.py makemigrations telemetry && python manage.py migrate`
