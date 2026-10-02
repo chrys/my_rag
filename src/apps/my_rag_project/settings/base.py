@@ -95,6 +95,7 @@ INSTALLED_APPS = [
     'src.apps.documents.apps.DocumentsConfig',
     'src.apps.evaluate.apps.EvaluateConfig',
     'src.apps.api.apps.ApiConfig',
+    'src.apps.telemetry.apps.TelemetryConfig',
 ]
 
 MIDDLEWARE = [

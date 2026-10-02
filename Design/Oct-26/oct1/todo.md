@@ -2,7 +2,7 @@
 
 ## Phase 1: Foundation (Telemetry Data Models & Schema)
 
-- [ ] **Task 1.1: Initialize `src/apps/telemetry` Application**
+- [x] **Task 1.1: Initialize `src/apps/telemetry` Application**
   - **Description:** Scaffold the new `telemetry` Django app, define `TelemetryConfig` in `apps.py`, and register `src.apps.telemetry.apps.TelemetryConfig` in `INSTALLED_APPS` inside `settings/base.py`.
   - **Acceptance:** `python manage.py check` executes without configuration or import errors.
   - **Verify:** `python manage.py check`
