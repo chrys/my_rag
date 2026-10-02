@@ -37,7 +37,7 @@
 
 ## Phase 2: Instrumentation Pipeline & Non-Blocking Persistence
 
-- [ ] **Task 2.1: Implement LlamaIndex Span & Event Handlers**
+- [x] **Task 2.1: Implement LlamaIndex Span & Event Handlers**
   - **Description:** Implement `LlamaIndexTraceSpanHandler` (subclassing `BaseSpanHandler`) to track hierarchical spans (`AGENT_STEP`, `QUERY`, `RETRIEVAL`, `SYNTHESIS`, `LLM`, `TOOL_CALL`) and `LlamaIndexTraceEventHandler` (subclassing `BaseEventHandler`) to capture payloads, retrieved nodes, tool arguments, and exceptions.
   - **Acceptance:** Handlers accurately calculate duration in milliseconds, parent-child span relationships, and capture input/output payloads.
   - **Verify:** Unit test validating span collection under mock LlamaIndex execution.
