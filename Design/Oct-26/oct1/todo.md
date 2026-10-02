@@ -72,14 +72,14 @@
 
 ## Phase 3: Triage Services & The Inbox Dashboard
 
-- [ ] **Task 3.1: Build Telemetry Query Service (KPIs & Anomaly Filters)**
+- [x] **Task 3.1: Build Telemetry Query Service (KPIs & Anomaly Filters)**
   - **Description:** Implement `TelemetryQueryService` in `src/apps/telemetry/services.py` to calculate aggregate KPIs (Total Traces, Error Rate %, P95 Latency, Avg Tokens) and filter traces by anomaly flags (`max_turns`, `has_exception`, `high_tokens`), status, date range, and `session_id`.
   - **Acceptance:** KPI math is mathematically accurate; filters return correctly scoped querysets for the active project.
   - **Verify:** `python manage.py test Testing/unit/telemetry/test_services.py`
   - **Files:** `src/apps/telemetry/services.py`
   - **Scope:** Small (1 file)
 
-- [ ] **Task 3.2: Implement Dual-Mode Semantic Query Search**
+- [x] **Task 3.2: Implement Dual-Mode Semantic Query Search**
   - **Description:** Implement vector similarity search over historical queries: uses native `pgvector` cosine similarity (`<=>`) on PostgreSQL, and falls back to SQL `icontains` text matching + numpy cosine similarity on SQLite.
   - **Acceptance:** Semantic search returns relevant traces in order of cosine similarity without throwing errors on either PostgreSQL or SQLite.
   - **Verify:** Unit test exercising semantic search with mocked query embeddings.
