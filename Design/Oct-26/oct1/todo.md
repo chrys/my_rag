@@ -9,7 +9,7 @@
   - **Files:** `src/apps/telemetry/__init__.py`, `src/apps/telemetry/apps.py`, `src/apps/my_rag_project/settings/base.py`
   - **Scope:** Small (3 files)
 
-- [ ] **Task 1.2: Define Telemetry ORM Models (`RAGTraceLog`, `TraceAnnotation`, `AxialTaxonomyTag`)**
+- [x] **Task 1.2: Define Telemetry ORM Models (`RAGTraceLog`, `TraceAnnotation`, `AxialTaxonomyTag`)**
   - **Description:** Create the core relational models in `src/apps/telemetry/models.py`: `RAGTraceLog` with JSONB spans and vector embedding fields, `TraceAnnotation` with span-level pointers and open coding text, and `AxialTaxonomyTag` with project-level failure taxonomy.
   - **Acceptance:** Models define required fields, indexes, foreign keys, and string representations per spec.
   - **Verify:** `python manage.py check`
