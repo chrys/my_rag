@@ -58,7 +58,7 @@
   - **Files:** `src/apps/chat/views.py`, `src/apps/telemetry/instrumentation/dispatcher.py`
   - **Scope:** Medium (2 files)
 
-- [ ] **Task 2.4: Unit Tests for Instrumentation & Persistence**
+- [x] **Task 2.4: Unit Tests for Instrumentation & Persistence**
   - **Description:** Write unit tests verifying span hierarchy, exception capture, payload truncation, and thread-safe persistence under simulated chat requests.
   - **Acceptance:** All instrumentation unit tests pass cleanly.
   - **Verify:** `python manage.py test Testing/unit/telemetry/test_instrumentation.py`
@@ -66,7 +66,7 @@
   - **Scope:** Small (1 file)
 
 ### Checkpoint: Instrumentation
-- [ ] Chat queries automatically capture traces with zero user-facing latency impact.
+- [x] Chat queries automatically capture traces with zero user-facing latency impact.
 
 ---
 

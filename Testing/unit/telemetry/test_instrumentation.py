@@ -172,3 +172,48 @@ class TestAsyncBufferAndDispatcher:
         assert trace.response_text == "RAG stands for Retrieval-Augmented Generation."
         assert trace.status == "SUCCESS"
         assert trace.latency_ms > 0
+
+    def test_payload_sanitization(self):
+        from src.apps.telemetry.instrumentation.buffer import _sanitize_data, MAX_STRING_BYTES
+
+        giant_string = "A" * (MAX_STRING_BYTES + 500)
+        data = {
+            "query": "normal query",
+            "giant_payload": giant_string,
+            "nested": {
+                "inner_giant": giant_string,
+            },
+            "array": [giant_string, 123, True],
+        }
+
+        sanitized = _sanitize_data(data)
+        assert sanitized["query"] == "normal query"
+        assert sanitized["giant_payload"].endswith("... [TRUNCATED]")
+        assert len(sanitized["giant_payload"]) < len(giant_string)
+        assert sanitized["nested"]["inner_giant"].endswith("... [TRUNCATED]")
+        assert sanitized["array"][0].endswith("... [TRUNCATED]")
+        assert sanitized["array"][1] == 123
+
+    def test_trace_context_exception_handling(self, monkeypatch):
+        from src.apps.projects.models import Project
+        from src.apps.telemetry.models import RAGTraceLog
+        from src.apps.telemetry.instrumentation.dispatcher import trace_context
+        from django.conf import settings
+
+        monkeypatch.setattr(settings, "TELEMETRY_SYNC_WRITES", True, raising=False)
+
+        project = Project.objects.create(
+            project_id="test_error_proj",
+            display_name="Error Test Project",
+            storage_type="local",
+        )
+
+        with pytest.raises(ZeroDivisionError):
+            with trace_context(project, "session_err_1", "Divide by zero") as ctx:
+                _ = 1 / 0
+
+        trace = RAGTraceLog.objects.filter(session_id="session_err_1").first()
+        assert trace is not None
+        assert trace.status == "ERROR"
+        assert "ZeroDivisionError" in trace.error_details
+
