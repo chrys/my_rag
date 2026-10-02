@@ -812,10 +812,21 @@ def project_monitor_view(request, store_id):
     project = _get_project_or_404(request, store_id)
     request.session["active_project_id"] = project.project_id
 
+    from src.apps.telemetry.services import TelemetryQueryService
+
+    kpis = TelemetryQueryService.get_kpi_metrics(project)
+    traces = TelemetryQueryService.filter_traces(project=project, limit=50)
+
     context = {
         "projects": _get_user_projects(request),
         "current_project": project,
         "active_tab": "monitor",
+        "kpis": kpis,
+        "traces": traces,
+        "anomaly_filter": "",
+        "status_filter": "",
+        "search_query": "",
+        "session_filter": "",
     }
     if request.headers.get("HX-Request"):
         return render(request, "dashboard/partials/monitor.html", context)

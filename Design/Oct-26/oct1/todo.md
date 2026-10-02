@@ -86,14 +86,14 @@
   - **Files:** `src/apps/telemetry/services.py`
   - **Scope:** Small (1 file)
 
-- [ ] **Task 3.3: Implement Monitor Inbox HTMX Views & Templates**
+- [x] **Task 3.3: Implement Monitor Inbox HTMX Views & Templates**
   - **Description:** Create `templates/dashboard/partials/monitor_kpis.html` and `monitor_inbox.html`. Update `project_monitor_view` in `src/apps/projects/views.py` (and `src/apps/telemetry/views.py`) to render the KPI cards, filter controls, session-grouped trace table, and handle HTMX filter updates.
   - **Acceptance:** Monitor tab loads KPI cards and trace table; filter controls update table via HTMX without full page refresh.
   - **Verify:** `python manage.py test Testing/unit/telemetry/test_views.py`
   - **Files:** `src/apps/telemetry/views.py`, `src/apps/telemetry/urls.py`, `templates/dashboard/partials/monitor.html`, `templates/dashboard/partials/monitor_kpis.html`, `templates/dashboard/partials/monitor_inbox.html`
   - **Scope:** Medium (5 files)
 
-- [ ] **Task 3.4: Unit Tests for Triage Services & Inbox Endpoints**
+- [x] **Task 3.4: Unit Tests for Triage Services & Inbox Endpoints**
   - **Description:** Write unit tests for KPI aggregation, anomaly filtering, semantic search fallback, and HTMX inbox view rendering.
   - **Acceptance:** All service and inbox view tests pass.
   - **Verify:** `python manage.py test Testing/unit/telemetry/test_services.py Testing/unit/telemetry/test_views.py`
@@ -101,7 +101,7 @@
   - **Scope:** Small (2 files)
 
 ### Checkpoint: Inbox & Triage
-- [ ] Inbox displays live KPI metrics, session groupings, and filters traces seamlessly via HTMX.
+- [x] Inbox displays live KPI metrics, session groupings, and filters traces seamlessly via HTMX.
 
 ---
 

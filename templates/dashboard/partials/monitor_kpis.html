@@ -1,0 +1,45 @@
+<div class="grid" style="margin-bottom: 1.5rem; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem;">
+    <!-- Total Traces -->
+    <article style="margin: 0; padding: 1rem; border-radius: var(--pico-border-radius); background: var(--pico-card-background-color); border: 1px solid var(--pico-card-border-color, #e2e8f0);">
+        <header style="margin-bottom: 0.25rem; font-size: 0.8rem; text-transform: uppercase; color: var(--pico-muted-color); font-weight: 600;">
+            📊 Total Traces
+        </header>
+        <div style="font-size: 1.75rem; font-weight: 700; color: var(--pico-color);">
+            {{ kpis.total_traces }}
+        </div>
+        <small style="font-size: 0.75rem; color: var(--pico-muted-color);">Recorded execution turns</small>
+    </article>
+
+    <!-- Error Rate -->
+    <article style="margin: 0; padding: 1rem; border-radius: var(--pico-border-radius); background: var(--pico-card-background-color); border: 1px solid var(--pico-card-border-color, #e2e8f0);">
+        <header style="margin-bottom: 0.25rem; font-size: 0.8rem; text-transform: uppercase; color: var(--pico-muted-color); font-weight: 600;">
+            ⚠️ Anomaly / Error Rate
+        </header>
+        <div style="font-size: 1.75rem; font-weight: 700; color: {% if kpis.error_rate_pct > 10 %}#ef4444{% elif kpis.error_rate_pct > 0 %}#f59e0b{% else %}#10b981{% endif %};">
+            {{ kpis.error_rate_pct }}%
+        </div>
+        <small style="font-size: 0.75rem; color: var(--pico-muted-color);">Exceptions & turn ceiling breaches</small>
+    </article>
+
+    <!-- P95 Latency -->
+    <article style="margin: 0; padding: 1rem; border-radius: var(--pico-border-radius); background: var(--pico-card-background-color); border: 1px solid var(--pico-card-border-color, #e2e8f0);">
+        <header style="margin-bottom: 0.25rem; font-size: 0.8rem; text-transform: uppercase; color: var(--pico-muted-color); font-weight: 600;">
+            ⚡ P95 Latency
+        </header>
+        <div style="font-size: 1.75rem; font-weight: 700; color: var(--pico-color);">
+            {{ kpis.p95_latency_ms }} <span style="font-size: 1rem; font-weight: 400; color: var(--pico-muted-color);">ms</span>
+        </div>
+        <small style="font-size: 0.75rem; color: var(--pico-muted-color);">95th percentile response time</small>
+    </article>
+
+    <!-- Avg Tokens -->
+    <article style="margin: 0; padding: 1rem; border-radius: var(--pico-border-radius); background: var(--pico-card-background-color); border: 1px solid var(--pico-card-border-color, #e2e8f0);">
+        <header style="margin-bottom: 0.25rem; font-size: 0.8rem; text-transform: uppercase; color: var(--pico-muted-color); font-weight: 600;">
+            🪙 Avg Tokens / Turn
+        </header>
+        <div style="font-size: 1.75rem; font-weight: 700; color: var(--pico-color);">
+            {{ kpis.avg_tokens_per_turn }}
+        </div>
+        <small style="font-size: 0.75rem; color: var(--pico-muted-color);">Prompt + completion tokens</small>
+    </article>
+</div>

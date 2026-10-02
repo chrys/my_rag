@@ -1,0 +1,73 @@
+<div id="monitor-inbox-section">
+    <!-- Filter Toolbar -->
+    <div style="background: var(--pico-card-background-color); border: 1px solid var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius); padding: 1rem; margin-bottom: 1.25rem;">
+        <form id="monitor-filter-form"
+              hx-get="{% url 'telemetry_inbox' current_project.project_id %}"
+              hx-target="#monitor-table-container"
+              hx-swap="outerHTML"
+              style="margin: 0;">
+            <input type="hidden" name="table_only" value="true">
+
+            <div style="display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap;">
+                <!-- Search Query -->
+                <div style="flex: 1; min-width: 250px;">
+                    <input type="search"
+                           id="trace-search-input"
+                           name="q"
+                           value="{{ search_query }}"
+                           placeholder="Search queries, traces, responses..."
+                           hx-get="{% url 'telemetry_inbox' current_project.project_id %}"
+                           hx-trigger="keyup changed delay:300ms, search"
+                           hx-target="#monitor-table-container"
+                           hx-swap="outerHTML"
+                           hx-include="#monitor-filter-form"
+                           style="margin: 0; font-size: 0.85rem; height: 38px;">
+                </div>
+
+                <!-- Anomaly Quick-Filter Toggles -->
+                <div style="display: flex; gap: 0.5rem; align-items: center;">
+                    <select name="anomaly"
+                            hx-get="{% url 'telemetry_inbox' current_project.project_id %}"
+                            hx-trigger="change"
+                            hx-target="#monitor-table-container"
+                            hx-swap="outerHTML"
+                            hx-include="#monitor-filter-form"
+                            style="margin: 0; font-size: 0.85rem; height: 38px; width: auto;">
+                        <option value="" {% if not anomaly_filter %}selected{% endif %}>All Traces</option>
+                        <option value="exceptions" {% if anomaly_filter == 'exceptions' %}selected{% endif %}>⚠️ Exceptions Only</option>
+                        <option value="max_turns" {% if anomaly_filter == 'max_turns' %}selected{% endif %}>🔄 Max Turns Exceeded</option>
+                        <option value="high_tokens" {% if anomaly_filter == 'high_tokens' %}selected{% endif %}>🪙 High Token Usage (>2k)</option>
+                    </select>
+
+                    <select name="status"
+                            hx-get="{% url 'telemetry_inbox' current_project.project_id %}"
+                            hx-trigger="change"
+                            hx-target="#monitor-table-container"
+                            hx-swap="outerHTML"
+                            hx-include="#monitor-filter-form"
+                            style="margin: 0; font-size: 0.85rem; height: 38px; width: auto;">
+                        <option value="" {% if not status_filter %}selected{% endif %}>All Statuses</option>
+                        <option value="SUCCESS" {% if status_filter == 'SUCCESS' %}selected{% endif %}>SUCCESS</option>
+                        <option value="ERROR" {% if status_filter == 'ERROR' %}selected{% endif %}>ERROR</option>
+                        <option value="MAX_TURNS_EXCEEDED" {% if status_filter == 'MAX_TURNS_EXCEEDED' %}selected{% endif %}>MAX_TURNS_EXCEEDED</option>
+                        <option value="TIMED_OUT" {% if status_filter == 'TIMED_OUT' %}selected{% endif %}>TIMED_OUT</option>
+                    </select>
+
+                    <!-- Reset button -->
+                    <button type="button"
+                            class="secondary outline"
+                            hx-get="{% url 'telemetry_inbox' current_project.project_id %}?table_only=true"
+                            hx-target="#monitor-table-container"
+                            hx-swap="outerHTML"
+                            onclick="document.getElementById('trace-search-input').value='';"
+                            style="margin: 0; font-size: 0.85rem; height: 38px; padding: 0 0.8rem;">
+                        Reset
+                    </button>
+                </div>
+            </div>
+        </form>
+    </div>
+
+    <!-- Trace Table Partial -->
+    {% include "dashboard/partials/monitor_inbox_table.html" %}
+</div>

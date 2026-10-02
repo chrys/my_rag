@@ -33,6 +33,7 @@ urlpatterns = [
     path('rag/', include('src.apps.projects.urls')),
     path('rag/', include('src.apps.chat.urls')),
     path('rag/', include('src.apps.evaluate.urls')),
+    path('rag/', include('src.apps.telemetry.urls')),
 ]
 
 from django.http import JsonResponse

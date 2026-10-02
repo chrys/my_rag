@@ -1,18 +1,29 @@
 <article id="monitor-section">
-    <header style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+    <header style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem;">
         <div>
             <h3 style="margin: 0;">📈 Monitoring & Telemetry</h3>
             <p style="margin: 0; font-size: 0.85rem; color: var(--pico-muted-color);">
-                Real-time latency, token usage analytics, and query health for <strong>{{ current_project.display_name }}</strong>.
+                Production execution telemetry, latency percentiles, and qualitative triage for <strong>{{ current_project.display_name }}</strong>.
             </p>
+        </div>
+        <div>
+            <button class="outline"
+                    style="font-size: 0.8rem; padding: 0.35rem 0.75rem; margin: 0;"
+                    hx-get="{% url 'telemetry_inbox' current_project.project_id %}"
+                    hx-target="#monitor-workspace-content"
+                    hx-swap="innerHTML">
+                🔄 Refresh Telemetry
+            </button>
         </div>
     </header>
 
-    <div style="background: var(--pico-card-background-color); border: 1px solid var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius); padding: 3rem 1.5rem; text-align: center;">
-        <div style="font-size: 2.5rem; margin-bottom: 0.5rem;">📊</div>
-        <h4 style="margin-bottom: 0.5rem;">Telemetry Dashboard — Coming Soon</h4>
-        <p style="color: var(--pico-muted-color); max-width: 500px; margin: 0 auto; font-size: 0.9rem;">
-            Real-time query latency percentiles, cost tracking, token consumption distributions, and cache hit metrics are currently being assembled.
-        </p>
+    <!-- Top KPI Cards -->
+    <div id="monitor-kpis-container">
+        {% include "dashboard/partials/monitor_kpis.html" %}
+    </div>
+
+    <!-- Main Dynamic Workspace: Inbox Table or Drilldown Inspector -->
+    <div id="monitor-workspace-content">
+        {% include "dashboard/partials/monitor_inbox.html" %}
     </div>
 </article>
