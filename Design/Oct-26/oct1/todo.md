@@ -23,7 +23,7 @@
   - **Files:** `src/apps/telemetry/migrations/0001_initial.py`, `src/apps/telemetry/models.py`
   - **Scope:** Small (2 files)
 
-- [ ] **Task 1.4: Unit Tests for Telemetry Data Models**
+- [x] **Task 1.4: Unit Tests for Telemetry Data Models**
   - **Description:** Write comprehensive model unit tests validating field defaults, JSON serialization, cascade deletion with `Project`, and default tag creation.
   - **Acceptance:** All model tests pass cleanly.
   - **Verify:** `python manage.py test Testing/unit/telemetry/test_models.py`
@@ -31,7 +31,7 @@
   - **Scope:** Small (2 files)
 
 ### Checkpoint: Foundation
-- [ ] Schema migrated and all model unit tests pass.
+- [x] Schema migrated and all model unit tests pass.
 
 ---
 

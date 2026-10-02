@@ -154,7 +154,7 @@ class TraceAnnotation(models.Model):
         ]
 
     def __str__(self) -> str:
-        return f"Annotation for {self.trace.trace_id[:12]} by {self.reviewer or 'anonymous'}"
+        return f"Annotation for {self.trace.trace_id} by {self.reviewer or 'anonymous'}"
 
 
 class AxialTaxonomyTag(models.Model):
