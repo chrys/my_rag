@@ -51,7 +51,7 @@
   - **Files:** `src/apps/telemetry/instrumentation/buffer.py`, `src/apps/telemetry/instrumentation/dispatcher.py`
   - **Scope:** Small (2 files)
 
-- [ ] **Task 2.3: Instrument Web Chat (SSE) and External REST Chat API**
+- [x] **Task 2.3: Instrument Web Chat (SSE) and External REST Chat API**
   - **Description:** Connect the telemetry dispatcher into `chat_stream_view` in `src/apps/chat/views.py` and `chat_api_view`. Register trace start and push completed trace bundle upon stream termination or response delivery.
   - **Acceptance:** Executing a query in Web Chat or REST API creates a complete `RAGTraceLog` in the database with $< 5\text{ ms}$ overhead.
   - **Verify:** Run a mock streaming chat request and verify `RAGTraceLog.objects.count() > 0`.

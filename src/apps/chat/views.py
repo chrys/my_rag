@@ -328,6 +328,25 @@ def chat(request):
                 final_text = "".join(full_text_parts) if full_text_parts else bot_response
                 elapsed = round(time.time() - start_time, 2)
                 _save_chat_messages(project, request.user, session_id, query, final_text, system_prompt_used=prompt_log)
+
+                # Enqueue telemetry trace asynchronously
+                try:
+                    from src.apps.telemetry.instrumentation.buffer import enqueue_trace
+                    chunks_payload = [{"source": s, "text": s} for s in source_documents] if source_documents else []
+                    enqueue_trace({
+                        "project": project,
+                        "session_id": session_id,
+                        "trace_id": f"trace_{uuid.uuid4().hex[:16]}",
+                        "user_query": query,
+                        "response_text": final_text,
+                        "status": "SUCCESS",
+                        "turn_count": 1,
+                        "latency_ms": max(1, int(elapsed * 1000)),
+                        "retrieved_chunks": chunks_payload,
+                    })
+                except Exception:
+                    pass
+
                 final_payload = json.dumps({
                     "done": True,
                     "sources": source_documents,
@@ -347,6 +366,24 @@ def chat(request):
         
         # Store in database
         bot_msg = _save_chat_messages(project, request.user, session_id, query, bot_response, bot_response_html, system_prompt_used=prompt_log)
+
+        # Enqueue telemetry trace asynchronously
+        try:
+            from src.apps.telemetry.instrumentation.buffer import enqueue_trace
+            chunks_payload = [{"source": s, "text": s} for s in source_documents] if source_documents else []
+            enqueue_trace({
+                "project": project,
+                "session_id": session_id,
+                "trace_id": f"trace_{uuid.uuid4().hex[:16]}",
+                "user_query": query,
+                "response_text": bot_response,
+                "status": "SUCCESS",
+                "turn_count": 1,
+                "latency_ms": max(1, int(elapsed_seconds * 1000)),
+                "retrieved_chunks": chunks_payload,
+            })
+        except Exception:
+            pass
         
         return JsonResponse({
             'message_id': str(bot_msg.id) if bot_msg else '',
@@ -363,6 +400,23 @@ def chat(request):
     except Exception as e:
         import traceback
         traceback.print_exc()
+
+        try:
+            from src.apps.telemetry.instrumentation.buffer import enqueue_trace
+            if 'project' in locals() and project:
+                enqueue_trace({
+                    "project": project,
+                    "session_id": session_id if 'session_id' in locals() else 'error_session',
+                    "trace_id": f"trace_{uuid.uuid4().hex[:16]}",
+                    "user_query": query if 'query' in locals() else "",
+                    "response_text": "",
+                    "status": "ERROR",
+                    "latency_ms": max(1, int((time.time() - start_time) * 1000)),
+                    "error_details": traceback.format_exc(),
+                })
+        except Exception:
+            pass
+
         err_msg = str(e)
         if any(k in err_msg.lower() for k in ['ollama', '11434', 'failed to connect', 'connection refused']):
             err_msg = "⚠️ Local Ollama server is not running or accessible. Please start Ollama on your machine (http://localhost:11434) and try again."
@@ -541,6 +595,25 @@ def chat_submit(request):
                     system_prompt_used=prompt_log
                 )
 
+        # Enqueue telemetry trace asynchronously
+        try:
+            from src.apps.telemetry.instrumentation.buffer import enqueue_trace
+            elapsed_ms = max(1, int((time.time() - start_time) * 1000))
+            chunks_payload = [{"source": s, "text": s} for s in source_documents] if 'source_documents' in locals() and source_documents else []
+            enqueue_trace({
+                "project": project,
+                "session_id": f"session_{project.project_id}" if project else "default_session",
+                "trace_id": f"trace_{uuid.uuid4().hex[:16]}",
+                "user_query": query,
+                "response_text": bot_response,
+                "status": "SUCCESS",
+                "turn_count": 1,
+                "latency_ms": elapsed_ms,
+                "retrieved_chunks": chunks_payload,
+            })
+        except Exception:
+            pass
+
         from django.http import HttpResponse
         
         user_html = render_to_string("partials/chat_message.html", {
@@ -558,6 +631,23 @@ def chat_submit(request):
     except Exception as e:
         import traceback
         traceback.print_exc()
+
+        try:
+            from src.apps.telemetry.instrumentation.buffer import enqueue_trace
+            if 'project' in locals() and project:
+                enqueue_trace({
+                    "project": project,
+                    "session_id": f"session_{project.project_id}",
+                    "trace_id": f"trace_{uuid.uuid4().hex[:16]}",
+                    "user_query": query if 'query' in locals() else "",
+                    "response_text": "",
+                    "status": "ERROR",
+                    "latency_ms": max(1, int((time.time() - start_time) * 1000)),
+                    "error_details": traceback.format_exc(),
+                })
+        except Exception:
+            pass
+
         from django.http import HttpResponse
         return HttpResponse(f"Error: {str(e)}", status=500)
 
