@@ -1,0 +1,15 @@
+<div id="axial-tag-options-container" class="tag-cloud-container">
+    {% for tag in axial_tags %}
+    <div>
+        <input type="checkbox"
+               id="tag-chk-{{ tag.name }}"
+               name="axial_tags"
+               value="{{ tag.name }}"
+               class="tag-chip-checkbox"
+               {% if selected_tag == tag.name or tag.name in annotation.axial_tags %}checked{% endif %}>
+        <label for="tag-chk-{{ tag.name }}" class="tag-chip-label" title="{{ tag.description|default:tag.label }}">
+            🏷️ {{ tag.label|default:tag.name }}
+        </label>
+    </div>
+    {% endfor %}
+</div>

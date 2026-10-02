@@ -107,3 +107,93 @@ class TestTelemetryInboxViews:
         url = reverse("telemetry_inbox", kwargs={"store_id": project.project_id})
         response = anon_client.get(url)
         assert response.status_code == 302
+
+    def test_trace_inspector_detail_view(self, setup_data):
+        client = setup_data["client"]
+        project = setup_data["project"]
+        trace = RAGTraceLog.objects.get(trace_id="trace_test_01")
+        trace.spans = [
+            {"span_id": "span_root", "span_type": "QUERY", "duration_ms": 350, "status": "SUCCESS"},
+            {"span_id": "span_retrieve", "span_type": "RETRIEVAL", "duration_ms": 120, "status": "SUCCESS"},
+        ]
+        trace.retrieved_chunks = [
+            {"doc_id": "doc_1", "source": "Manual.pdf", "text": "To reset password, click forgot.", "score": 0.89}
+        ]
+        trace.save()
+
+        url = reverse("telemetry_trace_detail", kwargs={"store_id": project.project_id, "trace_id": trace.trace_id})
+        response = client.get(url)
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "Trace Inspector" in content
+        assert "Execution Waterfall Timeline" in content
+        assert "Retrieved Context Chunks" in content
+        assert "Manual.pdf" in content
+        assert "Qualitative Annotation" in content
+        assert "Back to Inbox" in content
+
+    def test_trace_detail_unauthorized_user(self, setup_data):
+        other_user = setup_data["other_user"]
+        project = setup_data["project"]
+        trace = RAGTraceLog.objects.get(trace_id="trace_test_01")
+
+        other_client = Client()
+        other_client.login(username="other_telemetry_user", password="securepassword123")
+        url = reverse("telemetry_trace_detail", kwargs={"store_id": project.project_id, "trace_id": trace.trace_id})
+        response = other_client.get(url)
+        assert response.status_code == 404
+
+    def test_save_annotation_endpoint(self, setup_data):
+        client = setup_data["client"]
+        project = setup_data["project"]
+        trace = RAGTraceLog.objects.get(trace_id="trace_test_02")
+
+        url = reverse("telemetry_annotate", kwargs={"store_id": project.project_id, "trace_id": trace.trace_id})
+        post_data = {
+            "span_id": "span_timeout_01",
+            "open_coding_notes": "The upstream LLM provider timed out after 3 retries.",
+            "axial_tags": ["infinite_loop_max_turns", "context_truncation"],
+        }
+        response = client.post(url, post_data)
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "Annotation saved!" in content
+        assert "The upstream LLM provider timed out" in content
+
+        # Verify DB record
+        annotation = trace.annotations.first()
+        assert annotation is not None
+        assert annotation.span_id == "span_timeout_01"
+        assert annotation.reviewer == setup_data["user"]
+        assert "infinite_loop_max_turns" in annotation.axial_tags
+        assert "context_truncation" in annotation.axial_tags
+
+    def test_create_taxonomy_tag_endpoint(self, setup_data):
+        client = setup_data["client"]
+        project = setup_data["project"]
+
+        url = reverse("telemetry_create_taxonomy_tag", kwargs={"store_id": project.project_id})
+        post_data = {
+            "name": "custom_hallucination_tag",
+            "label": "Custom Hallucination Phenotype",
+            "description": "Custom project-scoped failure mode",
+        }
+        response = client.post(url, post_data)
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "custom_hallucination_tag" in content
+        assert "Custom Hallucination Phenotype" in content
+
+        from src.apps.telemetry.models import AxialTaxonomyTag
+        tag = AxialTaxonomyTag.objects.get(project=project, name="custom_hallucination_tag")
+        assert tag.label == "Custom Hallucination Phenotype"
+        assert tag.is_default is False
+
+    def test_create_taxonomy_tag_validation(self, setup_data):
+        client = setup_data["client"]
+        project = setup_data["project"]
+
+        url = reverse("telemetry_create_taxonomy_tag", kwargs={"store_id": project.project_id})
+        response = client.post(url, {"name": ""})
+        assert response.status_code == 400
+

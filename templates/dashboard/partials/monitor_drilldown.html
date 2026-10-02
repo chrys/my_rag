@@ -1,0 +1,28 @@
+<div id="monitor-drilldown-container">
+    <!-- Drilldown Navigation & Header -->
+    <div class="drilldown-header">
+        <div class="drilldown-header-actions">
+            <button class="secondary outline back-to-inbox-btn"
+                    hx-get="{% url 'telemetry_inbox' current_project.project_id %}"
+                    hx-target="#monitor-workspace-content"
+                    hx-swap="innerHTML">
+                ← Back to Inbox
+            </button>
+            <div style="font-size: 0.85rem; color: var(--pico-muted-color);">
+                Viewing Trace <strong>#{{ trace.trace_id|slice:":8" }}</strong>
+            </div>
+        </div>
+        <div style="font-size: 0.8rem; color: var(--pico-muted-color);">
+            Recorded at: {{ trace.created_at|date:"Y-m-d H:i:s" }}
+        </div>
+    </div>
+
+    <!-- Two-Pane Layout -->
+    <div class="monitor-drilldown-layout">
+        <!-- Left Pane: Trace Inspector & Waterfall -->
+        {% include "dashboard/partials/monitor_inspector.html" %}
+
+        <!-- Right Pane: Qualitative Annotation Engine -->
+        {% include "dashboard/partials/monitor_annotation.html" %}
+    </div>
+</div>

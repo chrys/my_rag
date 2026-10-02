@@ -45,6 +45,8 @@ class TraceContext:
         self.turn_count = 1
         self.query_embedding: Optional[list[float]] = None
         self.extra_spans: list[Dict[str, Any]] = []
+        self.extra_chunks: list[Dict[str, Any]] = []
+        self.extra_tokens: Dict[str, int] = {}
 
 
 @contextmanager
@@ -53,6 +55,7 @@ def trace_context(
     session_id: str,
     user_query: str,
     trace_id: Optional[str] = None,
+    sync: bool = False,
 ) -> Generator[TraceContext, None, None]:
     """
     Context manager that wraps an execution turn, automatically collecting LlamaIndex spans,
@@ -79,7 +82,15 @@ def trace_context(
 
         payloads = event_handler.pop_payloads()
         retrieved_chunks = payloads.get("retrieved_chunks", [])
+        if ctx.extra_chunks:
+            retrieved_chunks.extend(ctx.extra_chunks)
+
         token_usage = payloads.get("token_usage", {"prompt": 0, "completion": 0, "total": 0})
+        if ctx.extra_tokens:
+            token_usage["prompt"] += ctx.extra_tokens.get("prompt", 0)
+            token_usage["completion"] += ctx.extra_tokens.get("completion", 0)
+            token_usage["total"] += ctx.extra_tokens.get("total", token_usage["prompt"] + token_usage["completion"])
+
         exceptions = payloads.get("exceptions", [])
 
         if exceptions and ctx.status == "SUCCESS":
@@ -105,4 +116,4 @@ def trace_context(
             "retrieved_chunks": retrieved_chunks,
         }
 
-        enqueue_trace(trace_payload)
+        enqueue_trace(trace_payload, sync=sync)

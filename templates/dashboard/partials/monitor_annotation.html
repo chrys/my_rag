@@ -1,0 +1,118 @@
+<div id="annotation-pane-wrapper">
+    <div class="annotation-pane-card">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; padding-bottom: 0.5rem; border-bottom: 1px solid var(--pico-card-border-color, #e2e8f0);">
+            <h4 style="margin: 0; font-size: 1.05rem;">📝 Qualitative Annotation</h4>
+            <span style="font-size: 0.72rem; color: var(--pico-muted-color);">Open & Axial Coding</span>
+        </div>
+
+        {% if saved_success %}
+        <div style="background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 4px; padding: 0.5rem 0.75rem; font-size: 0.8rem; margin-bottom: 1rem; display: flex; align-items: center; gap: 0.5rem;">
+            <span>✓</span>
+            <span><strong>Annotation saved!</strong> Evaluation tags and qualitative notes updated.</span>
+        </div>
+        {% endif %}
+
+        <form id="trace-annotation-form"
+              hx-post="{% url 'telemetry_annotate' current_project.project_id trace.trace_id %}"
+              hx-target="#annotation-pane-wrapper"
+              hx-swap="outerHTML">
+            {% csrf_token %}
+
+            <!-- 1. Span-Level Failure Anchor -->
+            <div class="annotation-form-group">
+                <label for="annotation-span-id">📍 Span-Level Failure Anchor</label>
+                <select id="annotation-span-id" name="span_id" style="font-size: 0.85rem; margin-bottom: 0.25rem;">
+                    <option value="" {% if not annotation.span_id %}selected{% endif %}>
+                        -- Global / Entire Query Trace --
+                    </option>
+                    {% for s in trace.spans %}
+                    <option value="{{ s.span_id }}" {% if annotation.span_id == s.span_id %}selected{% endif %}>
+                        [{{ s.span_type|default:"SPAN" }}] {{ s.span_id|slice:"-28:" }} ({{ s.duration_ms }}ms)
+                    </option>
+                    {% endfor %}
+                </select>
+                <div class="annotation-help">
+                    Pinpoint the specific operation or turn where reasoning broke down or hallucination occurred.
+                </div>
+            </div>
+
+            <!-- 2. Open Coding Qualitative Notes -->
+            <div class="annotation-form-group">
+                <label for="annotation-notes">💭 Open Coding Notes</label>
+                <textarea id="annotation-notes"
+                          name="open_coding_notes"
+                          rows="4"
+                          placeholder="Describe the root cause of failure (e.g., 'Model ignored system instructions when parsing dates, leading to empty tool arguments...')"
+                          style="font-size: 0.85rem; margin-bottom: 0.25rem;">{{ annotation.open_coding_notes|default:"" }}</textarea>
+                <div class="annotation-help">
+                    Unstructured qualitative evaluation of prompt adherence, retrieval relevance, and synthesis quality.
+                </div>
+            </div>
+
+            <!-- 3. Axial Taxonomy Coding (Failure Modes) -->
+            <div class="annotation-form-group">
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <label style="margin: 0;">🏷️ Axial Failure Modes</label>
+                    <button type="button"
+                            class="outline"
+                            onclick="toggleNewTagBox()"
+                            style="font-size: 0.72rem; padding: 0.15rem 0.45rem; margin: 0;">
+                        + New Tag
+                    </button>
+                </div>
+
+                <!-- Dynamic New Tag Creator Box -->
+                <div id="new-tag-creation-box" class="new-tag-box" style="display: none;">
+                    <div style="font-size: 0.78rem; font-weight: 600; margin-bottom: 0.4rem;">Add Project Taxonomy Tag</div>
+                    <div style="display: flex; gap: 0.5rem; margin-bottom: 0.4rem;">
+                        <input type="text"
+                               id="new-tag-name-input"
+                               placeholder="tag_machine_name"
+                               style="font-size: 0.75rem; margin-bottom: 0; padding: 0.25rem 0.5rem;">
+                        <input type="text"
+                               id="new-tag-label-input"
+                               placeholder="Human Label"
+                               style="font-size: 0.75rem; margin-bottom: 0; padding: 0.25rem 0.5rem;">
+                    </div>
+                    <div style="display: flex; justify-content: flex-end; gap: 0.4rem;">
+                        <button type="button"
+                                class="secondary outline"
+                                onclick="toggleNewTagBox()"
+                                style="font-size: 0.7rem; padding: 0.2rem 0.5rem; margin: 0;">
+                            Cancel
+                        </button>
+                        <button type="button"
+                                class="primary"
+                                hx-post="{% url 'telemetry_create_taxonomy_tag' current_project.project_id %}"
+                                hx-target="#axial-tag-options-container"
+                                hx-swap="outerHTML"
+                                hx-vals='js:{name: document.getElementById("new-tag-name-input").value, label: document.getElementById("new-tag-label-input").value}'
+                                onclick="setTimeout(toggleNewTagBox, 300)"
+                                style="font-size: 0.7rem; padding: 0.2rem 0.5rem; margin: 0;">
+                            Save Tag
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Render Tag Cloud -->
+                {% include "dashboard/partials/monitor_tag_options.html" %}
+
+                <div class="annotation-help" style="margin-top: 0.4rem;">
+                    Select categorized failure phenotypes for root-cause synthesis across evaluation runs.
+                </div>
+            </div>
+
+            <!-- Reviewer Info -->
+            {% if annotation.reviewer %}
+            <div style="font-size: 0.75rem; color: var(--pico-muted-color); margin-bottom: 1rem;">
+                Last reviewed by <strong>{{ annotation.reviewer.username }}</strong> on {{ annotation.updated_at|date:"M d, H:i" }}
+            </div>
+            {% endif %}
+
+            <!-- Save Action Button -->
+            <button type="submit" class="save-annotation-btn primary">
+                💾 Save Qualitative Annotation
+            </button>
+        </form>
+    </div>
+</div>

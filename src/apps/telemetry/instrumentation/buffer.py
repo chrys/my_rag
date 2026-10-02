@@ -37,9 +37,18 @@ def persist_trace_record(sanitized: Dict[str, Any]):
     Directly writes a sanitized trace payload to RAGTraceLog.
     """
     from src.apps.telemetry.models import RAGTraceLog
+    from src.apps.projects.models import Project
+
+    proj = sanitized["project"]
+    if isinstance(proj, str):
+        proj = Project.objects.filter(project_id=proj).first()
+        if not proj:
+            logger.warning("Project with id %s not found for trace persistence", sanitized["project"])
+            return None
+
     close_old_connections()
     return RAGTraceLog.objects.create(
-        project=sanitized["project"],
+        project=proj,
         session_id=sanitized.get("session_id", "default_session"),
         trace_id=sanitized["trace_id"],
         user_query=sanitized.get("user_query", ""),

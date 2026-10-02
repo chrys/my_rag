@@ -7,11 +7,13 @@
     <title>{% block title %}RAG Studio Dashboard{% endblock %}</title>
     <!-- Pico.css Custom Theme -->
     <link rel="stylesheet" href="{% static 'css/pico.custom.css' %}">
+    <link rel="stylesheet" href="{% static 'css/monitor_waterfall.css' %}">
     <!-- HTMX for reactive partial updates -->
     <script src="https://unpkg.com/htmx.org@1.9.12"></script>
     <!-- Alpine.js for lightweight client micro-interactions -->
     <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
     <script src="{% static 'js/theme_toggle.js' %}"></script>
+    <script defer src="{% static 'js/monitor_waterfall.js' %}"></script>
     <meta name="csrf-token" content="{{ csrf_token }}">
 </head>
 <body hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'>

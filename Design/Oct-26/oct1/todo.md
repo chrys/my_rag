@@ -107,28 +107,28 @@
 
 ## Phase 4: The Trace Inspector (Context Visualisation)
 
-- [ ] **Task 4.1: Develop Vanilla JS & CSS Waterfall Timeline Component**
+- [x] **Task 4.1: Develop Vanilla JS & CSS Waterfall Timeline Component**
   - **Description:** Build `static/css/monitor_waterfall.css` and `static/js/monitor_waterfall.js`. Render horizontal proportional timeline bars for spans (`Query`, `Retrieval`, `LLM`, `Tool`), with interactive duration badges and expand/collapse details.
   - **Acceptance:** Timelines render correctly without third-party JS libraries; span clicking toggles input/output details.
   - **Verify:** Manual browser inspection and CSS/JS lint check.
   - **Files:** `static/css/monitor_waterfall.css`, `static/js/monitor_waterfall.js`
   - **Scope:** Small (2 files)
 
-- [ ] **Task 4.2: Build Trace Inspector HTMX View & Waterfall Template**
+- [x] **Task 4.2: Build Trace Inspector HTMX View & Waterfall Template**
   - **Description:** Create `templates/dashboard/partials/monitor_inspector.html` and view endpoint `GET /projects/<store_id>/telemetry/traces/<trace_id>/`. Render the left pane containing execution summary, waterfall timeline, and syntax-highlighted tool call JSON.
   - **Acceptance:** Endpoint returns rendered inspector partial with serialized span data and tool payloads.
   - **Verify:** `python manage.py test Testing/unit/telemetry/test_views.py -k test_trace_inspector_view`
   - **Files:** `src/apps/telemetry/views.py`, `templates/dashboard/partials/monitor_inspector.html`
   - **Scope:** Small (2 files)
 
-- [ ] **Task 4.3: Build Raw Context Reconstruction Component**
+- [x] **Task 4.3: Build Raw Context Reconstruction Component**
   - **Description:** In `monitor_inspector.html`, add a collapsible accordion displaying exact retrieved chunks: document name, chunk index, vector similarity score, and formatted text body.
   - **Acceptance:** Raw chunks display cleanly with visual score indicators; empty context states are handled gracefully.
   - **Verify:** Check trace inspector view with mock traces having retrieved chunks.
   - **Files:** `templates/dashboard/partials/monitor_inspector.html`
   - **Scope:** Small (1 file)
 
-- [ ] **Task 4.4: Wire Drilldown & "Back to Inbox" Navigation**
+- [x] **Task 4.4: Wire Drilldown & "Back to Inbox" Navigation**
   - **Description:** Connect row click in `monitor_inbox.html` via `hx-get` to load the two-pane drilldown container, and wire the "Back to Inbox" button to restore the inbox table with active filters intact.
   - **Acceptance:** Clicking any trace transitions smoothly to the drilldown view; clicking "Back to Inbox" returns to the list view.
   - **Verify:** Browser walkthrough of navigation flow.
@@ -136,34 +136,34 @@
   - **Scope:** Small (2 files)
 
 ### Checkpoint: Trace Inspector
-- [ ] Users can drill down into any trace, inspect the visual waterfall timeline, review tool arguments, and see raw context chunks.
+- [x] Users can drill down into any trace, inspect the visual waterfall timeline, review tool arguments, and see raw context chunks.
 
 ---
 
 ## Phase 5: The Annotation Engine (Open & Axial Coding Interface)
 
-- [ ] **Task 5.1: Build Annotation Engine Template (`monitor_annotation.html`)**
+- [x] **Task 5.1: Build Annotation Engine Template (`monitor_annotation.html`)**
   - **Description:** Create the right pane of the drilldown view with a span-level failure turn dropdown, open coding notes textarea, axial tag multi-select badges, and an inline "+ Add Tag" button.
   - **Acceptance:** Form populates existing annotations if previously saved; displays active axial tags for the project.
   - **Verify:** Check rendered drilldown view with and without existing annotations.
   - **Files:** `templates/dashboard/partials/monitor_annotation.html`
   - **Scope:** Small (1 file)
 
-- [ ] **Task 5.2: Implement Annotation Submission HTMX Endpoint**
+- [x] **Task 5.2: Implement Annotation Submission HTMX Endpoint**
   - **Description:** Implement `POST /projects/<store_id>/telemetry/traces/<trace_id>/annotate/` in `src/apps/telemetry/views.py`. Creates or updates `TraceAnnotation` and returns a success badge update via HTMX.
   - **Acceptance:** Annotations are persisted to the database; UI updates without a full page refresh.
   - **Verify:** `python manage.py test Testing/unit/telemetry/test_views.py -k test_save_annotation`
   - **Files:** `src/apps/telemetry/views.py`, `templates/dashboard/partials/monitor_annotation.html`
   - **Scope:** Small (2 files)
 
-- [ ] **Task 5.3: Implement Dynamic Axial Taxonomy Manager Endpoint**
+- [x] **Task 5.3: Implement Dynamic Axial Taxonomy Manager Endpoint**
   - **Description:** Implement `POST /projects/<store_id>/telemetry/taxonomy/create/` to allow engineers to add new project-scoped axial failure tags dynamically from the UI.
   - **Acceptance:** New tag is saved to `AxialTaxonomyTag` and immediately selected in the multi-select dropdown.
   - **Verify:** `python manage.py test Testing/unit/telemetry/test_views.py -k test_create_taxonomy_tag`
   - **Files:** `src/apps/telemetry/views.py`, `templates/dashboard/partials/monitor_annotation.html`
   - **Scope:** Small (2 files)
 
-- [ ] **Task 5.4: Unit Tests for Annotation & Taxonomy Management**
+- [x] **Task 5.4: Unit Tests for Annotation & Taxonomy Management**
   - **Description:** Write unit tests for annotation create/update, span-level validation, multi-tenant project isolation, and dynamic taxonomy creation.
   - **Acceptance:** All annotation and taxonomy tests pass.
   - **Verify:** `python manage.py test Testing/unit/telemetry/test_views.py`
@@ -171,27 +171,27 @@
   - **Scope:** Small (1 file)
 
 ### Checkpoint: Annotation Engine
-- [ ] Engineers can attach span-level failure points, record open coding descriptions, and select or create axial failure tags seamlessly via HTMX.
+- [x] Engineers can attach span-level failure points, record open coding descriptions, and select or create axial failure tags seamlessly via HTMX.
 
 ---
 
 ## Phase 6: End-to-End Integration, Regression & Polish
 
-- [ ] **Task 6.1: End-to-End Integration Test Suite**
+- [x] **Task 6.1: End-to-End Integration Test Suite**
   - **Description:** Write end-to-end integration test simulating a multi-turn chat interaction, verifying trace log generation, inbox filtering, waterfall visualization payload, and annotation persistence.
   - **Acceptance:** End-to-end test passes without failures.
   - **Verify:** `python manage.py test Testing/unit/telemetry/`
   - **Files:** `Testing/unit/telemetry/test_e2e.py`
   - **Scope:** Small (1 file)
 
-- [ ] **Task 6.2: Validate Edge Cases & Error Boundaries**
+- [x] **Task 6.2: Validate Edge Cases & Error Boundaries**
   - **Description:** Test oversized tool outputs (> 100 KB), aborted SSE client streams, empty retrieved contexts, and unhandled tool exceptions to verify graceful fallback and correct status flags.
   - **Acceptance:** System handles all edge cases without unhandled exceptions or data corruption.
   - **Verify:** `python manage.py test Testing/unit/telemetry/test_instrumentation.py`
   - **Files:** `Testing/unit/telemetry/test_instrumentation.py`
   - **Scope:** Small (1 file)
 
-- [ ] **Task 6.3: UI/UX Theme Polish & Final Regression Run**
+- [x] **Task 6.3: UI/UX Theme Polish & Final Regression Run**
   - **Description:** Verify responsive split-view behavior on desktop and mobile, test dark and light mode styling in Pico.css, and execute the full test suite to guarantee zero regressions.
   - **Acceptance:** All tests pass across the entire workspace; UI operates cleanly.
   - **Verify:** `python manage.py test`
@@ -199,4 +199,4 @@
   - **Scope:** Small (2 files)
 
 ### Final Checkpoint: Complete
-- [ ] Full task list completed, all acceptance criteria satisfied, zero regressions.
+- [x] Full task list completed, all acceptance criteria satisfied, zero regressions.

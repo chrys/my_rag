@@ -1,0 +1,180 @@
+<div class="inspector-pane-card">
+    <!-- Trace Overview & Query Context -->
+    <div class="trace-meta-header">
+        <div>
+            <h4 style="margin: 0; font-size: 1.05rem;">🔍 Trace Inspector</h4>
+            <span class="trace-id-badge" title="Trace ID">ID: {{ trace.trace_id }}</span>
+        </div>
+        <div>
+            {% if trace.status == 'SUCCESS' %}
+                <span style="display: inline-block; font-size: 0.72rem; padding: 0.2rem 0.5rem; border-radius: 4px; background: rgba(16, 185, 129, 0.15); color: #10b981; font-weight: 700;">
+                    ✓ SUCCESS
+                </span>
+            {% elif trace.status == 'MAX_TURNS_EXCEEDED' %}
+                <span style="display: inline-block; font-size: 0.72rem; padding: 0.2rem 0.5rem; border-radius: 4px; background: rgba(245, 158, 11, 0.15); color: #f59e0b; font-weight: 700;">
+                    ⚠️ MAX TURNS
+                </span>
+            {% else %}
+                <span style="display: inline-block; font-size: 0.72rem; padding: 0.2rem 0.5rem; border-radius: 4px; background: rgba(239, 68, 68, 0.15); color: #ef4444; font-weight: 700;">
+                    ✗ {{ trace.status }}
+                </span>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- Quick Stat Chips -->
+    <div class="trace-stat-chips">
+        <span class="stat-chip">⏱️ Latency: <strong>{{ trace.latency_ms }} ms</strong></span>
+        <span class="stat-chip">🔄 Turns: <strong>{{ trace.turn_count }}</strong></span>
+        <span class="stat-chip">🔢 Tokens: <strong>{{ trace.total_tokens }}</strong> (In: {{ trace.prompt_tokens }} / Out: {{ trace.completion_tokens }})</span>
+        <span class="stat-chip">💬 Session: <strong>{{ trace.session_id|slice:":8" }}</strong></span>
+    </div>
+
+    <!-- User Query & Assistant Output Preview -->
+    <div class="trace-dialog-preview">
+        <div class="dialog-bubble-query">
+            <strong>👤 User Query:</strong>
+            <div style="margin-top: 0.25rem; white-space: pre-wrap;">{{ trace.user_query }}</div>
+        </div>
+        {% if trace.response_text %}
+        <div class="dialog-bubble-response">
+            <strong>🤖 Assistant Response:</strong>
+            <div style="margin-top: 0.25rem; white-space: pre-wrap;">{{ trace.response_text }}</div>
+        </div>
+        {% endif %}
+        {% if trace.error_details %}
+        <div style="margin-top: 0.6rem; padding-top: 0.5rem; border-top: 1px dashed rgba(239, 68, 68, 0.4); color: #ef4444;">
+            <strong>🚨 Error Details:</strong>
+            <pre class="drawer-code-block" style="background: rgba(239, 68, 68, 0.1); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.3);">{{ trace.error_details }}</pre>
+        </div>
+        {% endif %}
+    </div>
+
+    <!-- Waterfall Timeline -->
+    <div class="waterfall-section-title">
+        <span>⏱️ Execution Waterfall Timeline</span>
+        <span style="font-size: 0.75rem; color: var(--pico-muted-color); font-weight: normal;">
+            Click any span row for input/output payloads
+        </span>
+    </div>
+
+    <div class="waterfall-container" id="waterfall-timeline">
+        <!-- Scale Ruler -->
+        <div class="waterfall-scale-header">
+            <div class="scale-label-col">Span / Operation</div>
+            <div class="scale-track-col">
+                <span>0 ms</span>
+                <span>25%</span>
+                <span>50%</span>
+                <span>75%</span>
+                <span>{{ trace.latency_ms }} ms</span>
+            </div>
+        </div>
+
+        <!-- Span Rows -->
+        {% if spans %}
+            {% for s in spans %}
+            <div class="waterfall-row"
+                 id="span-row-{{ forloop.counter }}"
+                 data-start="{{ s.start_time|default:0 }}"
+                 data-end="{{ s.end_time|default:0 }}"
+                 data-duration="{{ s.duration_ms|default:1 }}">
+                <div class="waterfall-row-main">
+                    <div class="waterfall-row-label">
+                        <span class="span-type-badge type-{{ s.span_type|lower|default:'agent_step' }}">
+                            {{ s.span_type|default:"STEP" }}
+                        </span>
+                        <span class="span-name" title="{{ s.span_id }}">
+                            {{ s.span_id|slice:"-25:" }}
+                        </span>
+                    </div>
+                    <div class="waterfall-track">
+                        <div class="waterfall-bar bar-{{ s.span_type|lower|default:'agent_step' }} {% if s.status == 'ERROR' %}bar-error{% endif %}"
+                             title="{{ s.span_id }} ({{ s.duration_ms }} ms)">
+                            {{ s.duration_ms }}ms
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Expandable Drawer -->
+                <div class="span-drawer" id="drawer-span-{{ forloop.counter }}">
+                    <div class="drawer-meta-grid">
+                        <div><strong>ID:</strong> <code style="font-size: 0.72rem;">{{ s.span_id }}</code></div>
+                        <div><strong>Type:</strong> {{ s.span_type }}</div>
+                        <div><strong>Duration:</strong> {{ s.duration_ms }} ms</div>
+                        <div><strong>Status:</strong>
+                            <span style="font-weight: 600; color: {% if s.status == 'ERROR' %}#ef4444{% else %}#10b981{% endif %};">
+                                {{ s.status|default:"SUCCESS" }}
+                            </span>
+                        </div>
+                    </div>
+                    {% if s.parent_id %}
+                    <div style="font-size: 0.75rem; margin-bottom: 0.35rem;">
+                        <strong>Parent Span:</strong> <code style="font-size: 0.72rem;">{{ s.parent_id }}</code>
+                    </div>
+                    {% endif %}
+                    {% if s.error %}
+                    <div style="font-size: 0.75rem; color: #ef4444; margin-top: 0.35rem;">
+                        <strong>Error:</strong> {{ s.error }}
+                    </div>
+                    {% endif %}
+
+                    <!-- Anchor Span to Annotation Button -->
+                    <div style="margin-top: 0.5rem; display: flex; justify-content: flex-end;">
+                        <button type="button"
+                                class="outline anchor-span-btn"
+                                data-span-id="{{ s.span_id }}"
+                                style="font-size: 0.72rem; padding: 0.2rem 0.5rem; margin: 0;">
+                            📌 Anchor Failure to this Span
+                        </button>
+                    </div>
+                </div>
+            </div>
+            {% endfor %}
+        {% else %}
+            <div style="padding: 1.5rem; text-align: center; color: var(--pico-muted-color); font-size: 0.85rem;">
+                No granular spans recorded for this trace (single turn synthesis).
+            </div>
+        {% endif %}
+    </div>
+
+    <!-- Raw Context Reconstruction Component -->
+    <div class="retrieved-chunks-container">
+        <div class="waterfall-section-title">
+            <span>📚 Retrieved Context Chunks ({{ retrieved_chunks|length }})</span>
+            <span style="font-size: 0.75rem; color: var(--pico-muted-color); font-weight: normal;">
+                Exact vector nodes injected into LLM prompt
+            </span>
+        </div>
+
+        {% if retrieved_chunks %}
+            {% for chunk in retrieved_chunks %}
+            <details class="chunk-card">
+                <summary>
+                    <div style="display: flex; align-items: center; gap: 0.5rem; overflow: hidden;">
+                        <span>📄</span>
+                        <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                            {{ chunk.source|default:"Document" }}
+                        </span>
+                        {% if chunk.doc_id %}
+                        <code style="font-size: 0.7rem; color: var(--pico-muted-color);">#{{ chunk.doc_id|slice:":8" }}</code>
+                        {% endif %}
+                    </div>
+                    <div>
+                        {% if chunk.score is not None %}
+                        <span class="chunk-score-pill">
+                            Cosine: {{ chunk.score }}
+                        </span>
+                        {% endif %}
+                    </div>
+                </summary>
+                <div class="chunk-body">{{ chunk.text }}</div>
+            </details>
+            {% endfor %}
+        {% else %}
+            <div style="padding: 1rem; border: 1px dashed var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius); text-align: center; color: var(--pico-muted-color); font-size: 0.82rem;">
+                No retrieval chunks recorded for this trace.
+            </div>
+        {% endif %}
+    </div>
+</div>
