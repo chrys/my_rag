@@ -115,3 +115,60 @@ class TestEventHandler:
         assert payloads["token_usage"]["prompt"] == 120
         assert payloads["token_usage"]["completion"] == 45
         assert payloads["token_usage"]["total"] == 165
+
+
+@pytest.mark.django_db(transaction=True)
+class TestAsyncBufferAndDispatcher:
+    """Test suite for trace buffer and trace_context manager."""
+
+    def test_buffer_persistence(self):
+        from src.apps.projects.models import Project
+        from src.apps.telemetry.models import RAGTraceLog
+        from src.apps.telemetry.instrumentation.buffer import enqueue_trace
+
+        project = Project.objects.create(
+            project_id="test_buffer_proj",
+            display_name="Buffer Test Project",
+            storage_type="local",
+        )
+
+        success = enqueue_trace({
+            "project": project,
+            "session_id": "session_async_1",
+            "trace_id": "trace_async_999",
+            "user_query": "Testing async buffer",
+            "response_text": "Response from buffer",
+            "status": "SUCCESS",
+            "latency_ms": 120,
+        }, sync=True)
+        assert success is True
+
+        trace = RAGTraceLog.objects.filter(trace_id="trace_async_999").first()
+        assert trace is not None
+        assert trace.project == project
+        assert trace.latency_ms == 120
+
+    def test_trace_context_manager(self, monkeypatch):
+        from src.apps.projects.models import Project
+        from src.apps.telemetry.models import RAGTraceLog
+        from src.apps.telemetry.instrumentation.dispatcher import trace_context
+
+        # Enable TELEMETRY_SYNC_WRITES for deterministic test assertions
+        from django.conf import settings
+        monkeypatch.setattr(settings, "TELEMETRY_SYNC_WRITES", True, raising=False)
+
+        project = Project.objects.create(
+            project_id="test_context_proj",
+            display_name="Context Test Project",
+            storage_type="local",
+        )
+
+        with trace_context(project, "session_ctx_1", "What is RAG?") as ctx:
+            ctx.response_text = "RAG stands for Retrieval-Augmented Generation."
+            ctx.turn_count = 1
+
+        trace = RAGTraceLog.objects.filter(session_id="session_ctx_1").first()
+        assert trace is not None
+        assert trace.response_text == "RAG stands for Retrieval-Augmented Generation."
+        assert trace.status == "SUCCESS"
+        assert trace.latency_ms > 0

@@ -44,7 +44,7 @@
   - **Files:** `src/apps/telemetry/instrumentation/__init__.py`, `src/apps/telemetry/instrumentation/span_handler.py`, `src/apps/telemetry/instrumentation/event_handler.py`
   - **Scope:** Medium (3 files)
 
-- [ ] **Task 2.2: Implement Asynchronous Persistence Worker & Buffer**
+- [x] **Task 2.2: Implement Asynchronous Persistence Worker & Buffer**
   - **Description:** Create a thread-safe trace buffer and background queue/worker (`buffer.py`) that normalizes, serializes, sanitizes oversized payloads (> 100 KB), and persists `RAGTraceLog` records asynchronously.
   - **Acceptance:** Flushes traces to database in background without blocking calling thread; safely handles serialization exceptions.
   - **Verify:** `python manage.py test Testing/unit/telemetry/test_instrumentation.py`
