@@ -10,6 +10,10 @@ from django.utils.html import escape
 import markdown
 import json
 import time
+import uuid
+import logging
+
+logger = logging.getLogger(__name__)
 
 from src.optional_dependencies import LazyModuleProxy
 from src.prompt_storage import get_prompt_storage
@@ -282,7 +286,9 @@ def chat(request):
                 bot_response = str(response)
             except Exception as q_err:
                 err_str = str(q_err).lower()
-                if any(k in err_str for k in ['ollama', '11434', 'failed to connect', 'connection refused']):
+                if "5432" in err_str or "psycopg" in err_str:
+                    raise RuntimeError("PostgreSQL database connection failure: PostgreSQL server is not running or accessible on port 5432. Please ensure PostgreSQL is running (e.g. `brew services start postgresql@14`).") from q_err
+                if "ollama" in err_str or "11434" in err_str or ("ollama" in canonical_model.lower() and "connection refused" in err_str):
                     raise RuntimeError(f"Local LLM service failure ({canonical_model}): Local Ollama server is not running or accessible. Please start Ollama on your machine (http://localhost:11434).") from q_err
                 bot_response = "Empty Response"
 
@@ -344,8 +350,8 @@ def chat(request):
                         "latency_ms": max(1, int(elapsed * 1000)),
                         "retrieved_chunks": chunks_payload,
                     })
-                except Exception:
-                    pass
+                except Exception as trace_exc:
+                    logger.warning("Failed to enqueue streaming telemetry trace: %s", trace_exc)
 
                 final_payload = json.dumps({
                     "done": True,
@@ -382,8 +388,8 @@ def chat(request):
                 "latency_ms": max(1, int(elapsed_seconds * 1000)),
                 "retrieved_chunks": chunks_payload,
             })
-        except Exception:
-            pass
+        except Exception as trace_exc:
+            logger.warning("Failed to enqueue telemetry trace: %s", trace_exc)
         
         return JsonResponse({
             'message_id': str(bot_msg.id) if bot_msg else '',
@@ -414,11 +420,14 @@ def chat(request):
                     "latency_ms": max(1, int((time.time() - start_time) * 1000)),
                     "error_details": traceback.format_exc(),
                 })
-        except Exception:
-            pass
+        except Exception as trace_exc:
+            logger.warning("Failed to enqueue error telemetry trace: %s", trace_exc)
 
         err_msg = str(e)
-        if any(k in err_msg.lower() for k in ['ollama', '11434', 'failed to connect', 'connection refused']):
+        err_lower = err_msg.lower()
+        if "5432" in err_lower or "psycopg" in err_lower or "postgresql" in err_lower:
+            err_msg = "⚠️ PostgreSQL database connection failure: PostgreSQL server is not running or accessible on port 5432. Please ensure PostgreSQL is running (e.g. `brew services start postgresql@14`)."
+        elif "ollama" in err_lower or "11434" in err_lower:
             err_msg = "⚠️ Local Ollama server is not running or accessible. Please start Ollama on your machine (http://localhost:11434) and try again."
         return JsonResponse({'error': err_msg}, status=500)
 
@@ -543,8 +552,10 @@ def chat_submit(request):
                 bot_response = str(response)
             except Exception as q_err:
                 err_str = str(q_err).lower()
-                if any(k in err_str for k in ['ollama', '11434', 'failed to connect', 'connection refused']):
-                    raise RuntimeError("Local Ollama server is not running or accessible. Please start Ollama on your machine (http://localhost:11434).") from q_err
+                if "5432" in err_str or "psycopg" in err_str:
+                    raise RuntimeError("PostgreSQL database connection failure: PostgreSQL server is not running or accessible on port 5432. Please ensure PostgreSQL is running (e.g. `brew services start postgresql@14`).") from q_err
+                if "ollama" in err_str or "11434" in err_str or ("ollama" in canonical_model.lower() and "connection refused" in err_str):
+                    raise RuntimeError(f"Local LLM service failure ({canonical_model}): Local Ollama server is not running or accessible. Please start Ollama on your machine (http://localhost:11434).") from q_err
                 bot_response = "Empty Response"
 
             if not bot_response or bot_response.strip().lower() == "empty response":
@@ -611,8 +622,8 @@ def chat_submit(request):
                 "latency_ms": elapsed_ms,
                 "retrieved_chunks": chunks_payload,
             })
-        except Exception:
-            pass
+        except Exception as trace_exc:
+            logger.warning("Failed to enqueue chat_submit telemetry trace: %s", trace_exc)
 
         from django.http import HttpResponse
         
@@ -645,8 +656,8 @@ def chat_submit(request):
                     "latency_ms": max(1, int((time.time() - start_time) * 1000)),
                     "error_details": traceback.format_exc(),
                 })
-        except Exception:
-            pass
+        except Exception as trace_exc:
+            logger.warning("Failed to enqueue chat_submit error telemetry trace: %s", trace_exc)
 
         from django.http import HttpResponse
         return HttpResponse(f"Error: {str(e)}", status=500)

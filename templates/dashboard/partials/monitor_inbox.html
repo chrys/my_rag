@@ -10,7 +10,7 @@
 
             <div style="display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap;">
                 <!-- Search Query -->
-                <div style="flex: 1; min-width: 250px;">
+                <div style="flex: 1; min-width: 260px;">
                     <input type="search"
                            id="trace-search-input"
                            name="q"
@@ -21,18 +21,19 @@
                            hx-target="#monitor-table-container"
                            hx-swap="outerHTML"
                            hx-include="#monitor-filter-form"
-                           style="margin: 0; font-size: 0.85rem; height: 38px;">
+                           style="margin: 0; font-size: 0.9rem; min-height: 44px; height: 44px; padding: 0.5rem 0.85rem; box-sizing: border-box;">
                 </div>
 
                 <!-- Anomaly Quick-Filter Toggles -->
-                <div style="display: flex; gap: 0.5rem; align-items: center;">
+                <div style="display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap;">
                     <select name="anomaly"
                             hx-get="{% url 'telemetry_inbox' current_project.project_id %}"
                             hx-trigger="change"
                             hx-target="#monitor-table-container"
                             hx-swap="outerHTML"
                             hx-include="#monitor-filter-form"
-                            style="margin: 0; font-size: 0.85rem; height: 38px; width: auto;">
+                            aria-label="Filter by anomaly"
+                            style="margin: 0; font-size: 0.9rem; min-height: 44px; height: 44px; line-height: 1.4; padding: 0.4rem 2.2rem 0.4rem 0.85rem; width: auto; box-sizing: border-box; vertical-align: middle;">
                         <option value="" {% if not anomaly_filter %}selected{% endif %}>All Traces</option>
                         <option value="exceptions" {% if anomaly_filter == 'exceptions' %}selected{% endif %}>⚠️ Exceptions Only</option>
                         <option value="max_turns" {% if anomaly_filter == 'max_turns' %}selected{% endif %}>🔄 Max Turns Exceeded</option>
@@ -45,7 +46,8 @@
                             hx-target="#monitor-table-container"
                             hx-swap="outerHTML"
                             hx-include="#monitor-filter-form"
-                            style="margin: 0; font-size: 0.85rem; height: 38px; width: auto;">
+                            aria-label="Filter by status"
+                            style="margin: 0; font-size: 0.9rem; min-height: 44px; height: 44px; line-height: 1.4; padding: 0.4rem 2.2rem 0.4rem 0.85rem; width: auto; box-sizing: border-box; vertical-align: middle;">
                         <option value="" {% if not status_filter %}selected{% endif %}>All Statuses</option>
                         <option value="SUCCESS" {% if status_filter == 'SUCCESS' %}selected{% endif %}>SUCCESS</option>
                         <option value="ERROR" {% if status_filter == 'ERROR' %}selected{% endif %}>ERROR</option>
@@ -60,7 +62,7 @@
                             hx-target="#monitor-table-container"
                             hx-swap="outerHTML"
                             onclick="document.getElementById('trace-search-input').value='';"
-                            style="margin: 0; font-size: 0.85rem; height: 38px; padding: 0 0.8rem;">
+                            style="margin: 0; font-size: 0.9rem; min-height: 44px; height: 44px; padding: 0.5rem 1.25rem; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;">
                         Reset
                     </button>
                 </div>
