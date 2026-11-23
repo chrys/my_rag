@@ -5,6 +5,26 @@ from src.apps.my_rag_project.admin import custom_admin_site
 from .models import Project, SystemPrompt
 
 
+DECISION_FORM_FIELD_MAP = {
+    "decisions_is_enabled": "is_enabled",
+    "decisions_enable_batch_metadata_tagging": "enable_batch_metadata_tagging",
+    "decisions_enable_chunk_quality_filter": "enable_chunk_quality_filter",
+    "decisions_chunk_quality_threshold": "chunk_quality_threshold",
+    "decisions_enable_pre_retrieval_filters": "enable_pre_retrieval_filters",
+    "decisions_metadata_filter_confidence": "metadata_filter_confidence",
+    "decisions_enable_ambiguity_check": "enable_ambiguity_check",
+    "decisions_ambiguity_threshold": "ambiguity_threshold",
+    "decisions_enable_crag_gate": "enable_crag_gate",
+    "decisions_crag_sufficiency_threshold": "crag_sufficiency_threshold",
+    "decisions_enable_crag_web_fallback": "enable_crag_web_fallback",
+    "decisions_enable_groundedness_check": "enable_groundedness_check",
+    "decisions_groundedness_threshold": "groundedness_threshold",
+    "decisions_citation_accuracy_threshold": "citation_accuracy_threshold",
+    "decisions_enable_injection_shield": "enable_injection_shield",
+    "decisions_injection_threshold": "injection_threshold",
+}
+
+
 class ProjectAdminForm(forms.ModelForm):
     custom_prompt_text = forms.CharField(
         widget=forms.Textarea(attrs={
@@ -15,6 +35,101 @@ class ProjectAdminForm(forms.ModelForm):
         required=False,
         label="Custom Prompt Text",
         help_text="Custom system prompt content applied to chat queries when custom prompt is enabled."
+    )
+    decisions_is_enabled = forms.BooleanField(
+        required=False,
+        initial=True,
+        label="Enable Gemini Decisions API (Master Switch)",
+        help_text="Toggle all Gemini Decisions API gates on or off for this Postgres project.",
+    )
+    decisions_enable_batch_metadata_tagging = forms.BooleanField(
+        required=False,
+        initial=True,
+        label="2.1 Batch Metadata Tagging",
+    )
+    decisions_enable_chunk_quality_filter = forms.BooleanField(
+        required=False,
+        initial=True,
+        label="2.2 Chunk Quality Filter",
+    )
+    decisions_chunk_quality_threshold = forms.FloatField(
+        required=False,
+        initial=2.2,
+        min_value=0.0,
+        max_value=4.0,
+        label="Chunk Quality Threshold (0-4)",
+    )
+    decisions_enable_pre_retrieval_filters = forms.BooleanField(
+        required=False,
+        initial=True,
+        label="2.3 Pre-Retrieval Metadata Filters",
+    )
+    decisions_metadata_filter_confidence = forms.FloatField(
+        required=False,
+        initial=0.60,
+        min_value=0.0,
+        max_value=1.0,
+        label="Filter Min Confidence (0-1)",
+    )
+    decisions_enable_ambiguity_check = forms.BooleanField(
+        required=False,
+        initial=True,
+        label="2.4 Ambiguity Clarification Gate",
+    )
+    decisions_ambiguity_threshold = forms.FloatField(
+        required=False,
+        initial=1.5,
+        min_value=0.0,
+        max_value=4.0,
+        label="Ambiguity Threshold (0-4)",
+    )
+    decisions_enable_crag_gate = forms.BooleanField(
+        required=False,
+        initial=True,
+        label="2.5 CRAG Sufficiency Gate",
+    )
+    decisions_crag_sufficiency_threshold = forms.FloatField(
+        required=False,
+        initial=0.70,
+        min_value=0.0,
+        max_value=1.0,
+        label="CRAG Sufficiency Threshold (0-1)",
+    )
+    decisions_enable_crag_web_fallback = forms.BooleanField(
+        required=False,
+        initial=False,
+        label="2.5 CRAG Web Search Fallback",
+    )
+    decisions_enable_groundedness_check = forms.BooleanField(
+        required=False,
+        initial=True,
+        label="2.6 Pre-Flight Groundedness Gate",
+    )
+    decisions_groundedness_threshold = forms.FloatField(
+        required=False,
+        initial=0.70,
+        min_value=0.0,
+        max_value=1.0,
+        label="Groundedness Threshold (0-1)",
+    )
+    decisions_citation_accuracy_threshold = forms.FloatField(
+        required=False,
+        initial=2.0,
+        min_value=0.0,
+        max_value=4.0,
+        label="Citation Accuracy Threshold (0-4)",
+    )
+    decisions_enable_injection_shield = forms.BooleanField(
+        required=False,
+        initial=True,
+        label="2.7 Prompt Injection Shield",
+    )
+    decisions_injection_threshold = forms.FloatField(
+        required=False,
+        initial=0.70,
+        min_value=0.0,
+        max_value=1.0,
+        label="Injection Shield Threshold (0-1)",
     )
 
     class Meta:
@@ -27,6 +142,13 @@ class ProjectAdminForm(forms.ModelForm):
             prompt_obj = SystemPrompt.objects.filter(project=self.instance).first()
             if prompt_obj:
                 self.fields['custom_prompt_text'].initial = prompt_obj.content
+
+            if self.instance.storage_type == "postgres":
+                from src.apps.decisions.models import ProjectDecisionConfig
+                cfg = ProjectDecisionConfig.get_for_project(self.instance)
+                for form_field, model_field in DECISION_FORM_FIELD_MAP.items():
+                    if form_field in self.fields:
+                        self.fields[form_field].initial = getattr(cfg, model_field)
 
             # Check if project already has indexed sources
             has_sources = (self.instance.document_count > 0) or self.instance.documents.exists()
@@ -67,14 +189,32 @@ class ProjectAdminForm(forms.ModelForm):
 
         if commit:
             self._save_system_prompt(project, custom_prompt, prompt_text)
+            self._save_decision_config(project)
         else:
             original_save_m2m = self.save_m2m
             def save_m2m():
                 original_save_m2m()
                 self._save_system_prompt(project, custom_prompt, prompt_text)
+                self._save_decision_config(project)
             self.save_m2m = save_m2m
 
         return project
+
+    def _save_decision_config(self, project):
+        if project.storage_type != "postgres":
+            return
+        if not any(key.startswith("decisions_") for key in (self.data or {})):
+            return
+        from src.apps.decisions.models import ProjectDecisionConfig
+
+        cfg = ProjectDecisionConfig.get_for_project(project)
+        for form_field, model_field in DECISION_FORM_FIELD_MAP.items():
+            val = self.cleaned_data.get(form_field)
+            if isinstance(getattr(cfg, model_field), bool):
+                setattr(cfg, model_field, bool(val))
+            elif val is not None:
+                setattr(cfg, model_field, float(val))
+        cfg.save()
 
     def _save_system_prompt(self, project, enabled, prompt_text):
         if enabled and prompt_text:
@@ -156,6 +296,13 @@ class ProjectAdmin(ModelAdmin):
                 "fields": (
                     "feedback_manager",
                 ),
+            },
+        ),
+        (
+            "Decisions API",
+            {
+                "classes": ("tab",),
+                "fields": tuple(DECISION_FORM_FIELD_MAP.keys()),
             },
         ),
     )

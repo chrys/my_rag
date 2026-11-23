@@ -11,13 +11,13 @@ Decompose work into small, verifiable tasks with explicit acceptance criteria. G
 
 ## When to Use
 
-- You have a spec and need to break it into implementable units
+- You have a spec under `Design/<Month-YY>/<Sprint>/` and need to break it into implementable units
 - A task feels too large or vague to start
 - Work needs to be parallelized across multiple agents or sessions
 - You need to communicate scope to a human
 - The implementation order isn't obvious
 
-**When NOT to use:** Single-file changes with obvious scope, or when the spec already contains well-defined tasks.
+**When NOT to use:** Single-file changes with obvious scope, or when `todo.md` already contains well-defined tasks.
 
 ## The Planning Process
 
@@ -25,53 +25,50 @@ Decompose work into small, verifiable tasks with explicit acceptance criteria. G
 
 Before writing any code, operate in read-only mode:
 
-- Read the spec and relevant codebase sections
-- Identify existing patterns and conventions
-- Map dependencies between components
+- Read the sprint spec in `Design/<Month-YY>/<Sprint>/` and relevant `AGENTS.md` domain guides
+- Identify existing patterns in `src/apps/<domain>/` and `src/`
+- Map dependencies between models, services, views/APIs, templates, and OpenAPI docs
 - Note risks and unknowns
 
-**Do NOT write code during planning.** The output is a plan document saved to `tasks/plan.md` and a task list saved to `tasks/todo.md`, not implementation.
+**Do NOT write code during planning.** Save the plan document to `Design/<Month-YY>/<Sprint>/plan.md` and the task list to `Design/<Month-YY>/<Sprint>/todo.md`.
 
 ### Step 2: Identify the Dependency Graph
 
 Map what depends on what:
 
 ```
-Database schema
+Django Models & Migrations (src/apps/<app>/models.py, migrations/)
     │
-    ├── API models/types
+    ├── Service Layer & Engines (src/apps/<app>/services.py, src/*.py)
     │       │
-    │       ├── API endpoints
-    │       │       │
-    │       │       └── Frontend API client
-    │       │               │
-    │       │               └── UI components
+    │       ├── DRF Serializers & ViewSets (serializers.py, api_views.py)
+    │       │       └── OpenAPI Specs (Documentation/API/external_swagger.yaml, swgger.yaml)
     │       │
-    │       └── Validation logic
+    │       └── FBV Dashboard Views & HTMX Partials (views.py, urls.py, templates/)
     │
-    └── Seed data / migrations
+    └── Unit & Regression Tests (Testing/unit/<app>/, Testing/regression/)
 ```
 
 Implementation order follows the dependency graph bottom-up: build foundations first.
 
 ### Step 3: Slice Vertically
 
-Instead of building all the database, then all the API, then all the UI — build one complete feature path at a time:
+Instead of building all models, then all views, then all templates — build one complete feature path at a time:
 
 **Bad (horizontal slicing):**
 ```
-Task 1: Build entire database schema
-Task 2: Build all API endpoints
-Task 3: Build all UI components
-Task 4: Connect everything
+Task 1: Build all database schemas across 4 apps
+Task 2: Build all DRF endpoints
+Task 3: Build all HTMX templates
+Task 4: Write tests at the end
 ```
 
 **Good (vertical slicing):**
 ```
-Task 1: User can create an account (schema + API + UI for registration)
-Task 2: User can log in (auth schema + API + UI for login)
-Task 3: User can create a task (task schema + API + UI for creation)
-Task 4: User can view task list (query + API + UI for list view)
+Task 1: Initialize telemetry models & migrations + model unit tests
+Task 2: Implement instrumentation handlers & buffer + instrumentation unit tests
+Task 3: Build TelemetryQueryService (KPIs & filters) + service unit tests
+Task 4: Wire HTMX monitor inbox views & templates + view unit tests
 ```
 
 Each vertical slice delivers working, testable functionality.
@@ -81,26 +78,12 @@ Each vertical slice delivers working, testable functionality.
 Each task follows this structure:
 
 ```markdown
-## Task [N]: [Short descriptive title]
-
-**Description:** One paragraph explaining what this task accomplishes.
-
-**Acceptance criteria:**
-- [ ] [Specific, testable condition]
-- [ ] [Specific, testable condition]
-
-**Verification:**
-- [ ] Tests pass: `npm test -- --grep "feature-name"`
-- [ ] Build succeeds: `npm run build`
-- [ ] Manual check: [description of what to verify]
-
-**Dependencies:** [Task numbers this depends on, or "None"]
-
-**Files likely touched:**
-- `src/path/to/file.ts`
-- `tests/path/to/test.ts`
-
-**Estimated scope:** [Small: 1-2 files | Medium: 3-5 files | Large: 5+ files]
+- [ ] **Task [N]: [Short descriptive title]**
+  - **Description:** One concise paragraph explaining what this task accomplishes.
+  - **Acceptance:** Specific, testable condition(s) that prove completion.
+  - **Verify:** `DJANGO_ENV=testing .venv/bin/pytest Testing/unit/<domain>/<test_file>.py -q --tb=short`
+  - **Files:** `src/apps/<domain>/services.py`, `Testing/unit/<domain>/test_services.py`
+  - **Scope:** Small (1-2 files) | Medium (3-5 files)
 ```
 
 ### Step 5: Order and Checkpoint
@@ -108,44 +91,44 @@ Each task follows this structure:
 Arrange tasks so that:
 
 1. Dependencies are satisfied (build foundation first)
-2. Each task leaves the system in a working state
+2. Each task leaves Django in a working state (`manage.py check -v 0`)
 3. Verification checkpoints occur after every 2-3 tasks
 4. High-risk tasks are early (fail fast)
 
 Add explicit checkpoints:
 
 ```markdown
-## Checkpoint: After Tasks 1-3
-- [ ] All tests pass
-- [ ] Application builds without errors
+### Checkpoint: After Tasks 1-3
+- [ ] `DJANGO_ENV=testing .venv/bin/pytest Testing/unit/<domain>/ -q --tb=short` passes
+- [ ] `.venv/bin/python manage.py check -v 0` passes
+- [ ] `.venv/bin/python manage.py makemigrations --check --dry-run -v 0` passes
 - [ ] Core user flow works end-to-end
-- [ ] Review with human before proceeding
 ```
 
 ## Task Sizing Guidelines
 
-| Size | Files | Scope | Example |
+| Size | Files | Scope | Example in `my_rag` |
 |------|-------|-------|---------|
-| **XS** | 1 | Single function or config change | Add a validation rule |
-| **S** | 1-2 | One component or endpoint | Add a new API endpoint |
-| **M** | 3-5 | One feature slice | User registration flow |
-| **L** | 5-8 | Multi-component feature | Search with filtering and pagination |
+| **XS** | 1 | Single function or config change | Add a URL sanitization rule in `web_crawler_services.py` |
+| **S** | 1-2 | One service method or model + test | Add anomaly filter to `TelemetryQueryService` + unit test |
+| **M** | 3-5 | One vertical feature slice | New HTMX modal view + partial template + URL + unit test |
+| **L** | 5-8 | Multi-component feature | New external connector (model + sync service + view + tests) |
 | **XL** | 8+ | **Too large — break it down further** | — |
 
-If a task is L or larger, it should be broken into smaller tasks. An agent performs best on S and M tasks.
+If a task is L or larger, break it into smaller S/M tasks. An agent performs best on S and M tasks.
 
 **When to break a task down further:**
-- It would take more than one focused session (roughly 2+ hours of agent work)
+- It would take more than one focused session
 - You cannot describe the acceptance criteria in 3 or fewer bullet points
-- It touches two or more independent subsystems (e.g., auth and billing)
+- It touches two or more independent Django apps (e.g., `documents` and `evaluate`) without clear boundaries
 - You find yourself writing "and" in the task title (a sign it is two tasks)
 
 ## Output Files
 
-- **Plan document:** Save the implementation plan to `tasks/plan.md`.
-- **Task list:** Save the checklist-style task list to `tasks/todo.md`.
+- **Plan document:** Save to `Design/<Month-YY>/<Sprint>/plan.md` (same sprint folder as the spec).
+- **Task list:** Save to `Design/<Month-YY>/<Sprint>/todo.md` (same sprint folder as the spec).
 
-Create the `tasks/` directory if it does not exist. These paths are the convention expected by the `/build` command and other downstream tooling.
+Refer to [Design/AGENTS.md](../../../Design/AGENTS.md) for sprint folder naming and artifact conventions.
 
 ## Plan Document Template
 
@@ -166,22 +149,17 @@ Create the `tasks/` directory if it does not exist. These paths are the conventi
 - [ ] Task 2: ...
 
 ### Checkpoint: Foundation
-- [ ] Tests pass, builds clean
+- [ ] Migrations apply cleanly and `manage.py check -v 0` passes
 
 ### Phase 2: Core Features
 - [ ] Task 3: ...
 - [ ] Task 4: ...
 
 ### Checkpoint: Core Features
-- [ ] End-to-end flow works
+- [ ] End-to-end flow works and `Documentation/API/` is synced if APIs changed
 
-### Phase 3: Polish
+### Phase 3: Polish & Regression Guard
 - [ ] Task 5: ...
-- [ ] Task 6: ...
-
-### Checkpoint: Complete
-- [ ] All acceptance criteria met
-- [ ] Ready for review
 
 ## Risks and Mitigations
 | Risk | Impact | Mitigation |
@@ -196,39 +174,35 @@ Create the `tasks/` directory if it does not exist. These paths are the conventi
 
 When multiple agents or sessions are available:
 
-- **Safe to parallelize:** Independent feature slices, tests for already-implemented features, documentation
-- **Must be sequential:** Database migrations, shared state changes, dependency chains
-- **Needs coordination:** Features that share an API contract (define the contract first, then parallelize)
+- **Safe to parallelize:** Independent app slices (e.g., `Testing/unit/telemetry/` tests while `templates/dashboard/partials/` are authored against fixed context keys), documentation updates
+- **Must be sequential:** Django `migrations/`, `src/apps/my_rag_project/settings/`, shared `src/apps/api/api_urls.py` registrations
+- **Needs coordination:** Features spanning DRF API endpoints and `Documentation/API/` OpenAPI YAML specs (freeze the contract first, then parallelize)
 
 ## Common Rationalizations
 
 | Rationalization | Reality |
 |---|---|
-| "I'll figure it out as I go" | That's how you end up with a tangled mess and rework. 10 minutes of planning saves hours. |
-| "The tasks are obvious" | Write them down anyway. Explicit tasks surface hidden dependencies and forgotten edge cases. |
+| "I'll figure it out as I go" | That's how you end up with tangled views and rework. 10 minutes of planning saves hours. |
+| "The tasks are obvious" | Write them down in `todo.md` anyway. Explicit tasks surface hidden model/URL/Swagger dependencies. |
 | "Planning is overhead" | Planning is the task. Implementation without a plan is just typing. |
-| "I can hold it all in my head" | Context windows are finite. Written plans survive session boundaries and compaction. |
+| "I can hold it all in my head" | Context windows are finite. Written plans in `Design/` survive session boundaries and compaction. |
 
 ## Red Flags
 
-- Starting implementation without a written task list
+- Starting implementation without a written `todo.md` task list
 - Tasks that say "implement the feature" without acceptance criteria
-- No verification steps in the plan
+- No `pytest` or `manage.py check` verification steps in the plan
 - All tasks are XL-sized
-- No checkpoints between tasks
-- Dependency order isn't considered
+- No checkpoints between phases
+- Dependency order (models -> services -> views/API -> templates/Swagger) isn't considered
 
 ## Verification
 
 Before starting implementation, confirm:
 
 - [ ] Every task has acceptance criteria
-- [ ] Every task has a verification step
+- [ ] Every task has a Python/pytest verification step
 - [ ] Task dependencies are identified and ordered correctly
 - [ ] No task touches more than ~5 files
 - [ ] Checkpoints exist between major phases
-- [ ] The human has reviewed and approved the plan
-
-## See Also
-
-Acceptance criteria are per-task and answer "did we build the right thing?". They sit on top of the project-wide Definition of Done, the standing bar every task clears before it counts as done. See `references/definition-of-done.md`.
+- [ ] Plan and tasks are saved under `Design/<Month-YY>/<Sprint>/` and approved by the human

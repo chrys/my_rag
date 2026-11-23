@@ -68,10 +68,11 @@ def _extract_source_documents(source_nodes) -> list[str]:
     for source in source_nodes or []:
         if isinstance(source, dict):
             document_name = (
-                source.get('document') 
-                or source.get('name') 
-                or source.get('id') 
+                source.get('document')
+                or source.get('name')
+                or source.get('id')
                 or source.get('file_name')
+                or source.get('source')
             )
         else:
             document_name = str(source) if source else ''
@@ -113,6 +114,67 @@ def _save_chat_messages(project, user, session_id: str, query: str, bot_response
         import logging
         logging.getLogger(__name__).warning("Failed to store ChatMessage: %s", db_err)
     return bot_msg
+
+
+def _resolve_pre_retrieval_decision(query: str, project, store_id: str, api_instructions: str, intent_model: str) -> tuple[dict, dict | None, list[dict]]:
+    """
+    Evaluate fast heuristics, Gemini Decisions pre-retrieval gates (for Postgres projects),
+    and fallback LLM intent classification when Decisions is disabled/skipped.
+    Returns (intent_result, gate_result, decision_spans).
+    """
+    from .intent_service import evaluate_fast_heuristics, classify_query_intent, IntentType
+
+    heuristic_intent, heuristic_reply = evaluate_fast_heuristics(query)
+    if heuristic_intent:
+        return {
+            "intent": heuristic_intent.value,
+            "response": heuristic_reply,
+            "requires_retrieval": False,
+            "confidence": 1.0,
+            "source": "heuristic",
+        }, None, []
+
+    is_pg = bool(
+        (store_id and (store_id.startswith("rag_") or store_id.startswith("postgres_")))
+        or (project and project.storage_type == "postgres")
+    )
+    if is_pg:
+        from src.apps.decisions.services import run_pre_retrieval_decisions_gate
+
+        gate_result = run_pre_retrieval_decisions_gate(
+            query=query,
+            project=project,
+            api_instructions=api_instructions,
+        )
+        span = gate_result.get("span")
+        spans = [span] if span else []
+        if gate_result.get("action") in ("BLOCK_INJECTION", "CLARIFY"):
+            return {
+                "intent": gate_result["action"],
+                "response": gate_result["response"],
+                "requires_retrieval": False,
+                "confidence": 1.0,
+                "source": "decisions",
+            }, gate_result, spans
+
+        decisions_executed = bool(
+            gate_result.get("triggered_primitives")
+            or gate_result.get("ambiguity_score") is not None
+            or gate_result.get("filters_dict")
+        )
+        if decisions_executed:
+            return {
+                "intent": IntentType.VECTOR_SEARCH.value,
+                "response": None,
+                "requires_retrieval": True,
+                "confidence": 1.0,
+                "source": "decisions",
+            }, gate_result, spans
+
+        intent_result = classify_query_intent(query, model_id=intent_model)
+        return intent_result, gate_result, spans
+
+    return classify_query_intent(query, model_id=intent_model), None, []
 
 
 @require_http_methods(["POST"])
@@ -202,10 +264,16 @@ def chat(request):
             or ''
         )
 
-        # Pre-Retrieval Intent Classification & Disambiguation
-        from .intent_service import classify_query_intent
+        # Pre-Retrieval Intent Classification, Prompt Shield, Ambiguity & Filter Gates
         target_llm = getattr(project, 'llm_model', 'gemini/gemini-2.5-flash-lite') if project else 'gemini/gemini-2.5-flash-lite'
-        intent_result = classify_query_intent(query, model_id=target_llm)
+        intent_result, gate_result, decision_spans = _resolve_pre_retrieval_decision(
+            query=query,
+            project=project,
+            store_id=store_id,
+            api_instructions=api_instructions,
+            intent_model=target_llm,
+        )
+        groundedness_verified = False
 
         if not intent_result.get('requires_retrieval', True) and intent_result.get('response'):
             bot_response = intent_result['response']
@@ -216,6 +284,22 @@ def chat(request):
                     yield f"data: {json.dumps({'token': bot_response, 'done': False})}\n\n"
                     elapsed = round(time.time() - start_time, 2)
                     _save_chat_messages(project, request.user, session_id, query, bot_response)
+                    try:
+                        from src.apps.telemetry.instrumentation.buffer import enqueue_trace
+                        enqueue_trace({
+                            "project": project,
+                            "session_id": session_id,
+                            "trace_id": f"trace_{uuid.uuid4().hex[:16]}",
+                            "user_query": query,
+                            "response_text": bot_response,
+                            "status": "SUCCESS",
+                            "turn_count": 1,
+                            "latency_ms": max(1, int(elapsed * 1000)),
+                            "retrieved_chunks": [],
+                            "spans": decision_spans,
+                        })
+                    except Exception as trace_exc:
+                        logger.warning("Failed to enqueue pre-retrieval telemetry trace: %s", trace_exc)
                     yield f"data: {json.dumps({'done': True, 'sources': [], 'citations': [], 'response_time': f'{elapsed:.2f}s', 'response_time_seconds': elapsed})}\n\n"
                 return StreamingHttpResponse(greeting_stream(), content_type="text/event-stream")
         # Query the appropriate backend
@@ -231,73 +315,26 @@ def chat(request):
                 bot_response = generate_llm_response(prompt=effective_query, model_id=target_llm, system_prompt=effective_system_prompt)
                 source_documents = []
         elif store_id.startswith('rag_') or store_id.startswith('postgres_') or (project and project.storage_type == 'postgres'):
-            from llama_index.core import VectorStoreIndex, Settings
-            from llama_index.embeddings.google import GeminiEmbedding
-            from src.apps.documents.services import get_vector_store
-            from .llm_router import generate_llm_response, normalize_model_id
-            import os
-            
-            vector_store = get_vector_store(store_id)
-            embed_model = GeminiEmbedding(
-                model_name="models/gemini-embedding-001",
-                api_key=os.getenv("GOOGLE_API_KEY")
+            from src.apps.decisions.services import execute_postgres_rag_with_decisions
+
+            pg_result = execute_postgres_rag_with_decisions(
+                project=project,
+                store_id=store_id,
+                query=query,
+                effective_query=effective_query,
+                effective_system_prompt=effective_system_prompt,
+                gate_result=gate_result,
             )
-            target_llm = getattr(project, 'llm_model', 'gemini/gemini-2.5-flash-lite') if project else 'gemini/gemini-2.5-flash-lite'
-            disable_thinking = getattr(project, 'disable_thinking', False) if project else False
-            canonical_model = normalize_model_id(target_llm)
-
-            try:
-                from llama_index.llms.litellm import LiteLLM
-                litellm_kwargs = {
-                    "model": canonical_model,
-                    "temperature": 0.2,
-                    "timeout": 60.0,
-                }
-                if disable_thinking and any(k in canonical_model.lower() for k in ["gemma", "deepseek", "mlx"]):
-                    litellm_kwargs["additional_kwargs"] = {"thinking": False}
-                llm = LiteLLM(**litellm_kwargs)
-            except Exception:
-                from llama_index.llms.google_genai import GoogleGenAI
-                llm = GoogleGenAI(model=target_llm, api_key=os.getenv("GOOGLE_API_KEY"))
-
-            from llama_index.core.embeddings import BaseEmbedding
-            from llama_index.core.llms import LLM
-            if isinstance(embed_model, BaseEmbedding):
-                Settings.embed_model = embed_model
-            if isinstance(llm, LLM):
-                Settings.llm = llm
-            
-            index = VectorStoreIndex.from_vector_store(vector_store, embed_model=embed_model)
-            mode = getattr(project, 'response_mode', 'compact') if project else 'compact'
-            query_engine = index.as_query_engine(llm=llm, response_mode=mode)
-            
-            from .services import generate_adaptive_hyde_passage
-            use_hyde = bool(project and getattr(project, 'use_hyde', False))
-            if use_hyde:
-                hyde_passage = generate_adaptive_hyde_passage(query, model_id=target_llm, disable_thinking=disable_thinking)
-                engine_query_text = f"System Context: {effective_system_prompt}\n\nQuery: {effective_query}\n\nReference Context: {hyde_passage}"
-            else:
-                engine_query_text = f"System Context: {effective_system_prompt}\n\nQuery: {effective_query}"
-
-            prompt = effective_system_prompt
-            response = None
-            try:
-                response = query_engine.query(engine_query_text)
-                bot_response = str(response)
-            except Exception as q_err:
-                err_str = str(q_err).lower()
-                if "5432" in err_str or "psycopg" in err_str:
-                    raise RuntimeError("PostgreSQL database connection failure: PostgreSQL server is not running or accessible on port 5432. Please ensure PostgreSQL is running (e.g. `brew services start postgresql@14`).") from q_err
-                if "ollama" in err_str or "11434" in err_str or ("ollama" in canonical_model.lower() and "connection refused" in err_str):
-                    raise RuntimeError(f"Local LLM service failure ({canonical_model}): Local Ollama server is not running or accessible. Please start Ollama on your machine (http://localhost:11434).") from q_err
-                bot_response = "Empty Response"
-
-            # If vector store yields no matching nodes (LlamaIndex returns "Empty Response"), fall back to LLM router
-            if not bot_response or bot_response.strip().lower() == "empty response":
-                bot_response = generate_llm_response(prompt=effective_query, model_id=target_llm, system_prompt=prompt, disable_thinking=disable_thinking)
+            bot_response = pg_result["bot_response"]
+            response = pg_result["response"]
+            decision_spans = pg_result["decision_spans"]
+            groundedness_verified = pg_result["groundedness_verified"]
+            target_llm = pg_result["target_llm"]
 
             source_documents = []
-            if response and hasattr(response, 'source_nodes'):
+            if pg_result.get("retrieved_chunks"):
+                source_documents = _extract_source_documents(pg_result["retrieved_chunks"])
+            elif response and hasattr(response, 'source_nodes'):
                 source_documents = _extract_source_documents([node.node.metadata for node in response.source_nodes])
         else:
             google_store_id = project.external_store_id if project and project.external_store_id else store_id
@@ -316,20 +353,24 @@ def chat(request):
             from .llm_router import stream_llm_response
             def rag_sse_stream():
                 full_text_parts = []
-                system_instruction = effective_system_prompt
-                augmented_prompt = effective_query
-                if source_documents:
-                    augmented_prompt = f"Context documents: {', '.join(source_documents)}\n\nQuery: {effective_query}"
+                if groundedness_verified:
+                    yield f"data: {json.dumps({'token': bot_response, 'done': False})}\n\n"
+                    full_text_parts.append(bot_response)
+                else:
+                    system_instruction = effective_system_prompt
+                    augmented_prompt = effective_query
+                    if source_documents:
+                        augmented_prompt = f"Context documents: {', '.join(source_documents)}\n\nQuery: {effective_query}"
 
-                for chunk_event in stream_llm_response(prompt=augmented_prompt, model_id=target_llm, system_prompt=system_instruction, disable_thinking=getattr(project, 'disable_thinking', False) if project else False):
-                    try:
-                        raw_data = chunk_event.replace("data: ", "").strip()
-                        parsed = json.loads(raw_data)
-                        if "token" in parsed:
-                            full_text_parts.append(parsed["token"])
-                    except Exception:
-                        pass
-                    yield chunk_event
+                    for chunk_event in stream_llm_response(prompt=augmented_prompt, model_id=target_llm, system_prompt=system_instruction, disable_thinking=getattr(project, 'disable_thinking', False) if project else False):
+                        try:
+                            raw_data = chunk_event.replace("data: ", "").strip()
+                            parsed = json.loads(raw_data)
+                            if "token" in parsed:
+                                full_text_parts.append(parsed["token"])
+                        except Exception:
+                            pass
+                        yield chunk_event
 
                 final_text = "".join(full_text_parts) if full_text_parts else bot_response
                 elapsed = round(time.time() - start_time, 2)
@@ -349,6 +390,7 @@ def chat(request):
                         "turn_count": 1,
                         "latency_ms": max(1, int(elapsed * 1000)),
                         "retrieved_chunks": chunks_payload,
+                        "spans": decision_spans,
                     })
                 except Exception as trace_exc:
                     logger.warning("Failed to enqueue streaming telemetry trace: %s", trace_exc)
@@ -387,6 +429,7 @@ def chat(request):
                 "turn_count": 1,
                 "latency_ms": max(1, int(elapsed_seconds * 1000)),
                 "retrieved_chunks": chunks_payload,
+                "spans": decision_spans,
             })
         except Exception as trace_exc:
             logger.warning("Failed to enqueue telemetry trace: %s", trace_exc)
@@ -481,11 +524,16 @@ def chat_submit(request):
 
     # Query the appropriate backend
     try:
-        # Pre-Retrieval Intent Classification & Disambiguation
-        from .intent_service import classify_query_intent
+        # Pre-Retrieval Intent Classification, Prompt Shield, Ambiguity & Filter Gates
         target_llm = getattr(project, 'llm_model', 'gemini-2.5-flash-lite') if project else 'gemini-2.5-flash-lite'
         intent_model = target_llm if not ("gemma" in str(target_llm).lower() or ":" in str(target_llm)) else "gemini-2.5-flash-lite"
-        intent_result = classify_query_intent(query, model_id=intent_model)
+        intent_result, gate_result, decision_spans = _resolve_pre_retrieval_decision(
+            query=query,
+            project=project,
+            store_id=store_id,
+            api_instructions=api_instructions,
+            intent_model=intent_model,
+        )
 
         if not intent_result.get('requires_retrieval', True) and intent_result.get('response'):
             bot_response = intent_result['response']
@@ -497,73 +545,24 @@ def chat_submit(request):
             if isinstance(bot_response, dict):
                 bot_response = bot_response.get("response", "Error generating response.")
         elif store_id.startswith("rag_") or store_id.startswith("postgres_") or (project and project.storage_type == "postgres"):
-            from llama_index.core import VectorStoreIndex, Settings
-            from llama_index.embeddings.google import GeminiEmbedding
-            from src.apps.documents.services import get_vector_store
-            from .llm_router import generate_llm_response, normalize_model_id
-            import os
-            
-            vector_store = get_vector_store(store_id)
-            embed_model = GeminiEmbedding(
-                model_name="models/gemini-embedding-001",
-                api_key=os.getenv("GOOGLE_API_KEY")
+            from src.apps.decisions.services import execute_postgres_rag_with_decisions
+
+            pg_result = execute_postgres_rag_with_decisions(
+                project=project,
+                store_id=store_id,
+                query=query,
+                effective_query=effective_query,
+                effective_system_prompt=effective_system_prompt,
+                gate_result=gate_result,
             )
-            target_llm = getattr(project, 'llm_model', 'gemini/gemini-2.5-flash-lite') if project else 'gemini/gemini-2.5-flash-lite'
-            disable_thinking = getattr(project, 'disable_thinking', False) if project else False
-            canonical_model = normalize_model_id(target_llm)
-
-            try:
-                from llama_index.llms.litellm import LiteLLM
-                litellm_kwargs = {
-                    "model": canonical_model,
-                    "temperature": 0.2,
-                    "timeout": 60.0,
-                }
-                if disable_thinking and any(k in canonical_model.lower() for k in ["gemma", "deepseek", "mlx"]):
-                    litellm_kwargs["additional_kwargs"] = {"thinking": False}
-                llm = LiteLLM(**litellm_kwargs)
-            except Exception:
-                from llama_index.llms.google_genai import GoogleGenAI
-                llm = GoogleGenAI(model=target_llm, api_key=os.getenv("GOOGLE_API_KEY"))
-
-            from llama_index.core.embeddings import BaseEmbedding
-            from llama_index.core.llms import LLM
-            if isinstance(embed_model, BaseEmbedding):
-                Settings.embed_model = embed_model
-            if isinstance(llm, LLM):
-                Settings.llm = llm
-            
-            index = VectorStoreIndex.from_vector_store(vector_store, embed_model=embed_model)
-            mode = getattr(project, 'response_mode', 'compact') if project else 'compact'
-            query_engine = index.as_query_engine(llm=llm, response_mode=mode)
-            
-            from .services import generate_adaptive_hyde_passage
-            use_hyde = bool(project and getattr(project, 'use_hyde', False))
-            if use_hyde:
-                hyde_passage = generate_adaptive_hyde_passage(query, model_id=target_llm, disable_thinking=disable_thinking)
-                engine_query_text = f"System Context: {effective_system_prompt}\n\nQuery: {effective_query}\n\nReference Context: {hyde_passage}"
-            else:
-                engine_query_text = f"System Context: {effective_system_prompt}\n\nQuery: {effective_query}"
-
-            prompt = effective_system_prompt
-            response = None
-            try:
-                response = query_engine.query(engine_query_text)
-                bot_response = str(response)
-            except Exception as q_err:
-                err_str = str(q_err).lower()
-                if "5432" in err_str or "psycopg" in err_str:
-                    raise RuntimeError("PostgreSQL database connection failure: PostgreSQL server is not running or accessible on port 5432. Please ensure PostgreSQL is running (e.g. `brew services start postgresql@14`).") from q_err
-                if "ollama" in err_str or "11434" in err_str or ("ollama" in canonical_model.lower() and "connection refused" in err_str):
-                    raise RuntimeError(f"Local LLM service failure ({canonical_model}): Local Ollama server is not running or accessible. Please start Ollama on your machine (http://localhost:11434).") from q_err
-                bot_response = "Empty Response"
-
-            if not bot_response or bot_response.strip().lower() == "empty response":
-                from .llm_router import generate_llm_response
-                bot_response = generate_llm_response(prompt=effective_query, model_id=target_llm, system_prompt=prompt, disable_thinking=disable_thinking)
+            bot_response = pg_result["bot_response"]
+            response = pg_result["response"]
+            decision_spans = pg_result["decision_spans"]
 
             source_documents = []
-            if response and hasattr(response, "source_nodes"):
+            if pg_result.get("retrieved_chunks"):
+                source_documents = _extract_source_documents(pg_result["retrieved_chunks"])
+            elif response and hasattr(response, "source_nodes"):
                 source_documents = _extract_source_documents([node.node.metadata for node in response.source_nodes])
         else:
             google_store_id = project.external_store_id if project and project.external_store_id else store_id
@@ -621,6 +620,7 @@ def chat_submit(request):
                 "turn_count": 1,
                 "latency_ms": elapsed_ms,
                 "retrieved_chunks": chunks_payload,
+                "spans": decision_spans,
             })
         except Exception as trace_exc:
             logger.warning("Failed to enqueue chat_submit telemetry trace: %s", trace_exc)

@@ -46,6 +46,9 @@ PASSWORD_HASHERS = [
     'django.contrib.auth.hashers.MD5PasswordHasher',
 ]
 
+# Disable live Gemini Decisions API calls in automated tests unless mocked or overridden
+DECISIONS_LIVE_API_ENABLED = False
+
 # Disable logging during tests
 LOGGING = {
     'version': 1,

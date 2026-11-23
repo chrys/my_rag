@@ -2,9 +2,18 @@
     <!-- Session Top Summary Bar -->
     <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 p-5 bg-purple-50 dark:bg-purple-950/30 border border-purple-100 dark:border-purple-800/40 rounded-xl shadow-sm">
         <div>
-            <div class="flex items-center gap-2 mb-1">
+            <div class="flex flex-wrap items-center gap-2 mb-1">
                 <span class="px-2.5 py-0.5 text-xs font-bold bg-purple-600 text-white rounded-full uppercase tracking-wider">Manual Eval</span>
                 <span class="text-sm font-semibold text-gray-700 dark:text-gray-200">{{ project.display_name }}</span>
+                {% if run.decisions_enabled %}
+                <span class="px-2.5 py-0.5 text-[10px] font-bold rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 uppercase tracking-wider">
+                    Decisions API: ON
+                </span>
+                {% else %}
+                <span class="px-2.5 py-0.5 text-[10px] font-bold rounded-full bg-slate-200 text-slate-700 border border-slate-300 uppercase tracking-wider">
+                    Decisions API: OFF (Baseline)
+                </span>
+                {% endif %}
                 <span class="text-xs text-gray-400">({{ run.created_at|date:"M d, H:i" }})</span>
             </div>
             <p class="text-xs text-gray-500 dark:text-gray-400">

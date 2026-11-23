@@ -11,10 +11,10 @@ Write a structured specification before writing any code. The spec is the shared
 
 ## When to Use
 
-- Starting a new project or feature
+- Starting a new sprint feature or subsystem
 - Requirements are ambiguous or incomplete
-- The change touches multiple files or modules
-- You're about to make an architectural decision
+- The change touches multiple files or Django apps under `src/apps/`
+- You're about to make an architectural or schema decision
 - The task would take more than 30 minutes to implement
 
 **When NOT to use:** Single-line fixes, typo corrections, or changes where requirements are unambiguous and self-contained.
@@ -33,74 +33,76 @@ SPECIFY ──→ PLAN ──→ TASKS ──→ IMPLEMENT
 
 ### Phase 1: Specify
 
-Start with a high-level vision. Ask the human clarifying questions until requirements are concrete.
+Start with a high-level vision. Ask clarifying questions until requirements are concrete.
 
 **Surface assumptions immediately.** Before writing any spec content, list what you're assuming:
 
 ```
 ASSUMPTIONS I'M MAKING:
-1. This is a web application (not native mobile)
-2. Authentication uses session-based cookies (not JWT)
-3. The database is PostgreSQL (based on existing Prisma schema)
-4. We're targeting modern browsers only (no IE11)
+1. Dashboard routes live under /rag/ using Django FBVs + HTMX partials (not a JS SPA)
+2. Programmatic endpoints live under /api/ using DRF + APIKey/RBAC authentication
+3. Tests run under DJANGO_ENV=testing with SQLite and mocked external AI/DB services
+4. Active storage backends remain local, google, and postgres
 → Correct me now or I'll proceed with these.
 ```
 
-Don't silently fill in ambiguous requirements. The spec's entire purpose is to surface misunderstandings *before* code gets written — assumptions are the most dangerous form of misunderstanding.
+Don't silently fill in ambiguous requirements. The spec's entire purpose is to surface misunderstandings *before* code gets written.
 
 **Write a spec document covering these six core areas:**
 
 1. **Objective** — What are we building and why? Who is the user? What does success look like?
 
-2. **Commands** — Full executable commands with flags, not just tool names.
-   ```
-   Build: npm run build
-   Test: npm test -- --coverage
-   Lint: npm run lint --fix
-   Dev: npm run dev
-   ```
-
-3. **Project Structure** — Where source code lives, where tests go, where docs belong.
-   ```
-   src/           → Application source code
-   src/components → React components
-   src/lib        → Shared utilities
-   tests/         → Unit and integration tests
-   e2e/           → End-to-end tests
-   docs/          → Documentation
+2. **Commands** — Full executable Python/Django commands with quiet flags:
+   ```bash
+   DJANGO_ENV=testing .venv/bin/pytest Testing/unit/<domain>/ -q --tb=short
+   DJANGO_ENV=testing .venv/bin/pytest Testing/regression -q --tb=short
+   .venv/bin/python manage.py check -v 0
+   .venv/bin/python manage.py runserver
    ```
 
-4. **Code Style** — One real code snippet showing your style beats three paragraphs describing it. Include naming conventions, formatting rules, and examples of good output.
+3. **Project Structure** — Where source code, templates, tests, and docs live:
+   ```
+   src/apps/          → Domain Django apps (projects, documents, chat, evaluate, api, telemetry, my_rag_project)
+   src/               → Shared RAG & storage engines (postgres_rag.py, local_rag.py, google_file_search.py)
+   templates/         → Django HTML templates and HTMX partials (dashboard/partials/, partials/)
+   static/            → Vanilla JS (static/js/) and CSS (static/css/)
+   Testing/unit/      → Pytest unit tests organized by domain
+   Testing/regression/→ Regression tests for previously fixed bugs
+   Design/            → Sprint specs, plans, and todo lists (Design/<Month-YY>/<Sprint>/)
+   Documentation/API/ → OpenAPI Swagger specifications (external_swagger.yaml, swgger.yaml)
+   ```
 
-5. **Testing Strategy** — What framework, where tests live, coverage expectations, which test levels for which concerns.
+4. **Code Style** — Python/Django conventions: double quotes, f-strings, PEP 8, type hints + docstrings on non-trivial functions, thin views (`views.py`) delegating to fat services (`services.py`).
+
+5. **Testing Strategy** — `pytest` + `pytest-django` with `DJANGO_ENV=testing`, unit tests in `Testing/unit/<domain>/`, regression tests in `Testing/regression/`, mocking external AI/DB/OAuth boundaries.
 
 6. **Boundaries** — Three-tier system:
-   - **Always do:** Run tests before commits, follow naming conventions, validate inputs
-   - **Ask first:** Database schema changes, adding dependencies, changing CI config
-   - **Never do:** Commit secrets, edit vendor directories, remove failing tests without approval
+   - **Always do:** Run `pytest` and `manage.py check -v 0`, scope queries to the authenticated user, sync `Documentation/API/` when APIs change
+   - **Ask first:** Django schema migrations on core models, adding dependencies to `requirements/*.txt`, changing `src/apps/my_rag_project/settings/`
+   - **Never do:** Run state-modifying git commands (`git add`/`commit`/`push`), commit secrets outside `.env`/`git_ignore/`, expose `external_store_id` in URL paths
 
 **Spec template:**
 
 ```markdown
-# Spec: [Project/Feature Name]
+# Spec: [Feature Name]
 
 ## Objective
 [What we're building and why. User stories or acceptance criteria.]
 
 ## Tech Stack
-[Framework, language, key dependencies with versions]
+[Django 6.0, DRF, HTMX, LlamaIndex, LiteLLM, PostgreSQL/pgvector, etc.]
 
 ## Commands
-[Build, test, lint, dev — full commands]
+[Quiet pytest and manage.py commands]
 
 ## Project Structure
-[Directory layout with descriptions]
+[Affected files under src/apps/, src/, templates/, Testing/, Documentation/]
 
-## Code Style
-[Example snippet + key conventions]
+## Code Style & Invariants
+[Relevant rules from AGENTS.md and src/apps/<domain>/AGENTS.md]
 
 ## Testing Strategy
-[Framework, test locations, coverage requirements, test levels]
+[Unit tests in Testing/unit/<domain>/, regression tests, mocked boundaries]
 
 ## Boundaries
 - Always: [...]
@@ -117,82 +119,76 @@ Don't silently fill in ambiguous requirements. The spec's entire purpose is to s
 **Reframe instructions as success criteria.** When receiving vague requirements, translate them into concrete conditions:
 
 ```
-REQUIREMENT: "Make the dashboard faster"
+REQUIREMENT: "Make the Monitor dashboard faster"
 
 REFRAMED SUCCESS CRITERIA:
-- Dashboard LCP < 2.5s on 4G connection
-- Initial data load completes in < 500ms
-- No layout shift during load (CLS < 0.1)
+- Monitor inbox query executes in < 50ms on 10k RAGTraceLog rows without N+1 queries
+- Telemetry trace capture adds < 5ms overhead to SSE chat responses
+- HTMX filter updates re-render only #monitor-inbox-table without full page reload
 → Are these the right targets?
 ```
-
-This lets you loop, retry, and problem-solve toward a clear goal rather than guessing what "faster" means.
 
 ### Phase 2: Plan
 
 With the validated spec, generate a technical implementation plan:
 
-1. Identify the major components and their dependencies
-2. Determine the implementation order (what must be built first)
+1. Identify the major Django models, services, views/APIs, and templates and their dependencies
+2. Determine the implementation order (foundation first)
 3. Note risks and mitigation strategies
 4. Identify what can be built in parallel vs. what must be sequential
 5. Define verification checkpoints between phases
 
-> Follow `planning-and-task-breakdown` for the dependency-graph mapping and vertical-slicing mechanics behind these steps; it is the canonical source. The bullets above are a lightweight summary; if they ever diverge, `planning-and-task-breakdown` takes precedence.
+> Follow `planning-and-task-breakdown` for dependency-graph mapping and vertical-slicing mechanics.
 >
-> **Output convention:** Save the plan to `tasks/plan.md` and the task list to `tasks/todo.md`, per the `/plan` command convention. Create `tasks/` if it does not exist. Downstream commands (`/build`, etc.) expect these paths.
-
-The plan should be reviewable: the human should be able to read it and say "yes, that's the right approach" or "no, change X."
+> **Output convention:** Save the spec, `plan.md`, and `todo.md` in the active sprint folder under `Design/<Month-YY>/<Sprint>/` (per `Design/AGENTS.md` and `.agents/workflows/plan-task.md`).
 
 ### Phase 3: Tasks
 
-Break the plan into discrete, implementable tasks:
+Break the plan into discrete, implementable tasks in `todo.md`:
 
 - Each task should be completable in a single focused session
 - Each task has explicit acceptance criteria
-- Each task includes a verification step (test, build, manual check)
+- Each task includes a Python/pytest verification command
 - Tasks are ordered by dependency, not by perceived importance
 - No task should require changing more than ~5 files
 
-> Follow `planning-and-task-breakdown` for the full task-sizing and dependency-ordering mechanics; it is the canonical source. The template below is a lightweight inline form; if they ever diverge, `planning-and-task-breakdown` takes precedence.
-
 **Task template:**
 ```markdown
-- [ ] Task: [Description]
-  - Acceptance: [What must be true when done]
-  - Verify: [How to confirm — test command, build, manual check]
-  - Files: [Which files will be touched]
+- [ ] **Task [N]: [Short descriptive title]**
+  - **Description:** [What this task accomplishes]
+  - **Acceptance:** [What must be true when done]
+  - **Verify:** `DJANGO_ENV=testing .venv/bin/pytest Testing/unit/<domain>/<test_file>.py -q --tb=short`
+  - **Files:** [Which files under src/apps/, templates/, Testing/ will be touched]
 ```
 
 ### Phase 4: Implement
 
-Execute tasks one at a time following `skills/incremental-implementation/SKILL.md` (`incremental-implementation`) and `skills/test-driven-development/SKILL.md` (`test-driven-development`). Use `skills/context-engineering/SKILL.md` (`context-engineering`) to load the right spec sections and source files at each step rather than flooding the agent with the entire spec.
+Execute tasks one at a time following `.agents/skills/incremental-implementation/SKILL.md` (`incremental-implementation`) and `.agents/skills/test-driven-development/SKILL.md` (`test-driven-development`). Load only the relevant domain `AGENTS.md` guide and spec sections for the active task to preserve context window.
 
 ## Keeping the Spec Alive
 
 The spec is a living document, not a one-time artifact:
 
-- **Update when decisions change** — If you discover the data model needs to change, update the spec first, then implement.
-- **Update when scope changes** — Features added or cut should be reflected in the spec.
-- **Commit the spec** — The spec belongs in version control alongside the code.
-- **Reference the spec in PRs** — Link back to the spec section that each PR implements.
+- **Update when decisions change** — If the Django model or API contract changes, update the spec in `Design/<Month-YY>/<Sprint>/` first, then implement.
+- **Update when scope changes** — Features added or cut should be reflected in the spec and `todo.md`.
+- **Sync API specs** — Keep `Documentation/API/external_swagger.yaml` and `Documentation/API/swgger.yaml` aligned with code changes.
 
 ## Common Rationalizations
 
 | Rationalization | Reality |
 |---|---|
-| "This is simple, I don't need a spec" | Simple tasks don't need *long* specs, but they still need acceptance criteria. A two-line spec is fine. |
-| "I'll write the spec after I code it" | That's documentation, not specification. The spec's value is in forcing clarity *before* code. |
-| "The spec will slow us down" | A 15-minute spec prevents hours of rework. Waterfall in 15 minutes beats debugging in 15 hours. |
-| "Requirements will change anyway" | That's why the spec is a living document. An outdated spec is still better than no spec. |
-| "The user knows what they want" | Even clear requests have implicit assumptions. The spec surfaces those assumptions. |
+| "This is simple, I don't need a spec" | Simple tasks don't need *long* specs, but they still need acceptance criteria. |
+| "I'll write the spec after I code it" | That's documentation, not specification. Clarity must come *before* code. |
+| "The spec will slow us down" | A 15-minute spec prevents hours of rework across views, models, and tests. |
+| "Requirements will change anyway" | That's why the spec in `Design/` is a living document. |
+| "The user knows what they want" | Even clear requests have implicit assumptions. Surface them early. |
 
 ## Red Flags
 
 - Starting to write code without any written requirements
 - Asking "should I just start building?" before clarifying what "done" means
-- Implementing features not mentioned in any spec or task list
-- Making architectural decisions without documenting them
+- Implementing features not mentioned in any spec or `todo.md`
+- Making schema or API architectural decisions without documenting them
 - Skipping the spec because "it's obvious what to build"
 
 ## Verification
@@ -201,6 +197,6 @@ Before proceeding to implementation, confirm:
 
 - [ ] The spec covers all six core areas
 - [ ] The human has reviewed and approved the spec
-- [ ] Success criteria are specific and testable
+- [ ] Success criteria are specific and testable with `pytest` / `manage.py check`
 - [ ] Boundaries (Always/Ask First/Never) are defined
-- [ ] The spec is saved to a file in the repository
+- [ ] The spec is saved under `Design/<Month-YY>/<Sprint>/`

@@ -319,6 +319,8 @@ def select_node_parser(file_path: str, strategy: str = "auto_detect"):
 class LlamaIndexIngestionPipeline:
     def __init__(self, project_id):
         self.project_id = project_id
+        self.last_extracted_metadata = {}
+        self.last_ingestion_stats = {}
         # Configure gemini-embedding-001
         self.embed_model = GeminiEmbedding(
             model_name="models/gemini-embedding-001",
@@ -355,13 +357,57 @@ class LlamaIndexIngestionPipeline:
         
         storage_context = StorageContext.from_defaults(vector_store=vector_store)
         node_parser = select_node_parser(file_path, strategy=strategy)
-        
+
+        docs_to_index = documents
+        transformations = [node_parser]
+
+        try:
+            from src.apps.projects.models import Project
+            from src.apps.decisions.services import analyze_and_filter_document_chunks, is_postgres_project
+
+            project = Project.objects.filter(project_id=self.project_id).first()
+            has_real_text_docs = bool(documents) and any(
+                isinstance(getattr(d, "text", None), str) for d in documents
+            )
+            if is_postgres_project(project, store_id=self.project_id) and has_real_text_docs:
+                candidate_nodes = node_parser.get_nodes_from_documents(documents)
+                if candidate_nodes:
+                    filtered_nodes, extracted_meta, stats = analyze_and_filter_document_chunks(
+                        candidate_nodes,
+                        project=project,
+                    )
+                    self.last_extracted_metadata = extracted_meta
+                    self.last_ingestion_stats = stats
+
+                    from llama_index.core.schema import Document as LlamaDocument, TextNode, TransformComponent
+
+                    class _PassThroughChunkTransform(TransformComponent):
+                        def __call__(self, nodes, **kwargs):
+                            return [
+                                TextNode(text=n.get_content(), metadata=dict(getattr(n, "metadata", {}) or {}))
+                                if not isinstance(n, TextNode)
+                                else n
+                                for n in nodes
+                            ]
+
+                    if filtered_nodes:
+                        docs_to_index = [
+                            LlamaDocument(
+                                text=node.get_content(),
+                                metadata=dict(getattr(node, "metadata", {}) or {}),
+                            )
+                            for node in filtered_nodes
+                        ]
+                        transformations = [_PassThroughChunkTransform()]
+        except Exception as dec_exc:
+            logger.warning(f"Gemini Decisions ingestion gate skipped (failing open): {dec_exc}")
+
         # Create Index
         index = VectorStoreIndex.from_documents(
-            documents, 
+            docs_to_index,
             storage_context=storage_context,
             embed_model=self.embed_model,
-            transformations=[node_parser]
+            transformations=transformations,
         )
         return index
 

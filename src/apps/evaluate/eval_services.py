@@ -34,6 +34,92 @@ logger = logging.getLogger(__name__)
 QA_GEN_STATUS = {}
 
 
+def is_decisions_enabled_for_project(project: Project | None) -> bool:
+    """Return True when a project uses Postgres RAG and has its Decisions API master switch enabled."""
+    if not project:
+        return False
+    from src.apps.decisions.models import ProjectDecisionConfig
+    from src.apps.decisions.services import is_postgres_project
+
+    if not is_postgres_project(project, store_id=getattr(project, "project_id", "")):
+        return False
+    config = ProjectDecisionConfig.get_for_project(project)
+    return bool(config and config.is_enabled)
+
+
+def _format_retrieved_contexts_for_eval(pg_result: dict) -> list[str]:
+    """Extract readable context strings from an execute_postgres_rag_with_decisions result dict."""
+    contexts: list[str] = []
+    for chunk in pg_result.get("retrieved_chunks") or []:
+        if isinstance(chunk, dict) and chunk.get("text"):
+            text_val = str(chunk["text"]).strip()
+            if chunk.get("source"):
+                contexts.append(f"[{chunk['source']}]\n{text_val}")
+            else:
+                contexts.append(text_val)
+
+    response_obj = pg_result.get("response")
+    if not contexts and response_obj and hasattr(response_obj, "source_nodes"):
+        for node in response_obj.source_nodes or []:
+            text_val = getattr(node, "text", None)
+            if not text_val and hasattr(node, "get_content"):
+                try:
+                    text_val = node.get_content()
+                except Exception:
+                    text_val = ""
+            if text_val:
+                contexts.append(str(text_val))
+
+    return contexts or ["No matching contexts retrieved from database."]
+
+
+def run_decisions_rag_for_evaluation(project: Project, question: str) -> dict:
+    """Execute the full Decisions-enabled Postgres RAG pipeline for evaluation workflows."""
+    from src.apps.chat.prompt_service import compose_rag_prompts
+    from src.apps.decisions.models import ProjectDecisionConfig
+    from src.apps.decisions.services import (
+        execute_postgres_rag_with_decisions,
+        run_pre_retrieval_decisions_gate,
+    )
+
+    config = ProjectDecisionConfig.get_for_project(project)
+    gate_result = run_pre_retrieval_decisions_gate(query=question, project=project, config=config)
+    action = gate_result.get("action")
+
+    if action in ("BLOCK_INJECTION", "CLARIFY"):
+        gate_response = (gate_result.get("response") or "").strip()
+        return {
+            "answer": gate_response,
+            "contexts": [f"[Decisions Gate: {action}] {gate_response}"],
+            "gate_action": action,
+            "groundedness_verified": False,
+            "decision_spans": [gate_result["span"]] if gate_result.get("span") else [],
+            "decisions_enabled": True,
+        }
+
+    effective_system_prompt, effective_query, _ = compose_rag_prompts(
+        project=project,
+        query=question,
+        store_id=project.project_id,
+    )
+    pg_result = execute_postgres_rag_with_decisions(
+        project=project,
+        store_id=project.project_id,
+        query=question,
+        effective_query=effective_query,
+        effective_system_prompt=effective_system_prompt,
+        gate_result=gate_result,
+    )
+    return {
+        "answer": (pg_result.get("bot_response") or "").strip(),
+        "contexts": _format_retrieved_contexts_for_eval(pg_result),
+        "gate_action": action or "PROCEED",
+        "groundedness_verified": bool(pg_result.get("groundedness_verified", False)),
+        "decision_spans": pg_result.get("decision_spans", []),
+        "decisions_enabled": True,
+    }
+
+
 class SyntheticQAEvaluator:
     """
     Evaluates RAG retrieval recall percentage using synthetically generated questions.
@@ -196,6 +282,9 @@ Text:
         dict
             Evaluation results containing recall score, summary and citation logs.
         """
+        project = Project.objects.filter(project_id=self.project_id).first()
+        decisions_active = is_decisions_enabled_for_project(project)
+
         nodes = self.fetch_document_nodes(document_name)
         if not nodes:
             return {
@@ -203,6 +292,7 @@ Text:
                 "total_questions": 0,
                 "matches": 0,
                 "logs": [],
+                "decisions_enabled": decisions_active,
                 "error": "No indexed text nodes found for this document in the PostgreSQL store."
             }
 
@@ -222,6 +312,7 @@ Text:
                 "total_questions": 0,
                 "matches": 0,
                 "logs": [],
+                "decisions_enabled": decisions_active,
                 "error": "Failed to generate synthetic questions for the document nodes."
             }
 
@@ -242,7 +333,19 @@ Text:
             expected_node_id = item["expected_node_id"]
 
             try:
-                retrieved_nodes = retriever.retrieve(question)
+                retrieved_nodes = []
+                if decisions_active:
+                    from src.apps.decisions.services import build_pre_retrieval_metadata_filters
+
+                    filter_res = build_pre_retrieval_metadata_filters(question, project=project)
+                    metadata_filters = filter_res.get("metadata_filters")
+                    if metadata_filters is not None:
+                        filtered_retriever = index.as_retriever(similarity_top_k=5, filters=metadata_filters)
+                        retrieved_nodes = filtered_retriever.retrieve(question) or []
+
+                if not retrieved_nodes:
+                    retrieved_nodes = retriever.retrieve(question)
+
                 retrieved_ids = [n.node.node_id for n in retrieved_nodes]
                 
                 success = expected_node_id in retrieved_ids
@@ -273,6 +376,7 @@ Text:
             "total_questions": total_questions,
             "matches": matches,
             "logs": logs,
+            "decisions_enabled": decisions_active,
         }
 
 
@@ -576,10 +680,12 @@ def execute_evaluation_run(run_id: str) -> None:
             logger.error(f"EvaluationRun {run_id} not found.")
             return
 
+        project = run.project
+        decisions_active = is_decisions_enabled_for_project(project)
         run.status = "RUNNING"
+        run.decisions_enabled = decisions_active
         run.save()
 
-        project = run.project
         dataset_items = EvaluationDataset.objects.filter(project=project)
         
         if not dataset_items.exists():
@@ -606,10 +712,12 @@ def execute_evaluation_run(run_id: str) -> None:
         if isinstance(llm, LLM):
             Settings.llm = llm
 
-        # Set up LlamaIndex PostgreSQL Retriever
-        vector_store = get_vector_store(project.project_id)
-        index = VectorStoreIndex.from_vector_store(vector_store)
-        retriever = index.as_retriever(similarity_top_k=3)
+        # Set up baseline LlamaIndex PostgreSQL Retriever only when Decisions API is inactive
+        retriever = None
+        if not decisions_active:
+            vector_store = get_vector_store(project.project_id)
+            index = VectorStoreIndex.from_vector_store(vector_store)
+            retriever = index.as_retriever(similarity_top_k=3)
 
         # Ragas dynamic import check
         ragas_available = False
@@ -625,22 +733,25 @@ def execute_evaluation_run(run_id: str) -> None:
         # Step 1: Trace Retrieval & Synthesis
         for item in dataset_items:
             try:
-                # Similarity search
-                nodes = retriever.retrieve(item.question)
-                contexts = [n.text for n in nodes]
-                
-                # If no contexts found, default
-                if not contexts:
-                    contexts = ["No matching contexts retrieved from database."]
+                if decisions_active:
+                    dec_res = run_decisions_rag_for_evaluation(project, item.question)
+                    contexts = dec_res["contexts"]
+                    answer = dec_res["answer"]
+                else:
+                    # Baseline similarity search & synthesis
+                    nodes = retriever.retrieve(item.question)
+                    contexts = [n.text for n in nodes]
 
-                # RAG synthesis
-                base_prompt = "Based on the following documents, answer this question:"
-                prompt = f"{base_prompt}\n\nQuestion: {item.question}\n\nDocuments:\n"
-                for ctx in contexts:
-                    prompt += f"\n---\n{ctx}\n"
+                    if not contexts:
+                        contexts = ["No matching contexts retrieved from database."]
 
-                response = llm.complete(prompt)
-                answer = (response.text or "").strip()
+                    base_prompt = "Based on the following documents, answer this question:"
+                    prompt = f"{base_prompt}\n\nQuestion: {item.question}\n\nDocuments:\n"
+                    for ctx in contexts:
+                        prompt += f"\n---\n{ctx}\n"
+
+                    response = llm.complete(prompt)
+                    answer = (response.text or "").strip()
 
                 traces.append({
                     "item": item,
@@ -756,47 +867,57 @@ def generate_answer_for_manual_item(item_id: str) -> ManualEvaluationItem:
 
     try:
         project = item.run.project
-        api_key = os.getenv("GOOGLE_API_KEY", "")
+        decisions_active = is_decisions_enabled_for_project(project)
+        if item.run.decisions_enabled != decisions_active:
+            item.run.decisions_enabled = decisions_active
+            item.run.save(update_fields=["decisions_enabled"])
 
-        # Set up LlamaIndex models if API key exists
-        llm = GoogleGenAI(
-            model="gemini-2.5-flash-lite",
-            api_key=api_key
-        ) if api_key else None
-
-        embed_model = GeminiEmbedding(
-            model_name="models/gemini-embedding-001",
-            api_key=api_key
-        ) if api_key else None
-
-        if embed_model:
-            Settings.embed_model = embed_model
-        if llm:
-            Settings.llm = llm
-
-        contexts = []
-        answer_text = ""
-
-        try:
-            vector_store = get_vector_store(project.project_id)
-            index = VectorStoreIndex.from_vector_store(vector_store)
-            retriever = index.as_retriever(similarity_top_k=3)
-            nodes = retriever.retrieve(item.question)
-            contexts = [n.text for n in nodes if hasattr(n, 'text') and n.text]
-        except Exception as ret_err:
-            logger.warning(f"Retriever exception for project {project.project_id}: {ret_err}")
-
-        if not contexts:
-            contexts = ["No specific context chunks retrieved from vector store."]
-
-        if llm:
-            base_prompt = "Based on the following document context, answer the user's question accurately and concisely:\n"
-            context_block = "\n---\n".join(contexts)
-            prompt = f"{base_prompt}\nContexts:\n{context_block}\n\nQuestion: {item.question}\nAnswer:"
-            response = llm.complete(prompt)
-            answer_text = (response.text or "").strip()
+        if decisions_active:
+            dec_res = run_decisions_rag_for_evaluation(project, item.question)
+            answer_text = dec_res["answer"]
+            contexts = dec_res["contexts"]
         else:
-            answer_text = f"Simulated RAG Answer for '{item.question}' (GOOGLE_API_KEY not configured)."
+            api_key = os.getenv("GOOGLE_API_KEY", "")
+
+            # Set up LlamaIndex models if API key exists
+            llm = GoogleGenAI(
+                model="gemini-2.5-flash-lite",
+                api_key=api_key
+            ) if api_key else None
+
+            embed_model = GeminiEmbedding(
+                model_name="models/gemini-embedding-001",
+                api_key=api_key
+            ) if api_key else None
+
+            if embed_model:
+                Settings.embed_model = embed_model
+            if llm:
+                Settings.llm = llm
+
+            contexts = []
+            answer_text = ""
+
+            try:
+                vector_store = get_vector_store(project.project_id)
+                index = VectorStoreIndex.from_vector_store(vector_store)
+                retriever = index.as_retriever(similarity_top_k=3)
+                nodes = retriever.retrieve(item.question)
+                contexts = [n.text for n in nodes if hasattr(n, 'text') and n.text]
+            except Exception as ret_err:
+                logger.warning(f"Retriever exception for project {project.project_id}: {ret_err}")
+
+            if not contexts:
+                contexts = ["No specific context chunks retrieved from vector store."]
+
+            if llm:
+                base_prompt = "Based on the following document context, answer the user's question accurately and concisely:\n"
+                context_block = "\n---\n".join(contexts)
+                prompt = f"{base_prompt}\nContexts:\n{context_block}\n\nQuestion: {item.question}\nAnswer:"
+                response = llm.complete(prompt)
+                answer_text = (response.text or "").strip()
+            else:
+                answer_text = f"Simulated RAG Answer for '{item.question}' (GOOGLE_API_KEY not configured)."
 
         item.answer = answer_text
         item.citations = contexts
@@ -928,9 +1049,25 @@ def is_postgres_port_open(host: str = "127.0.0.1", port: int = 5432, timeout: fl
 
 def retrieve_project_context_chunks(project: Project, query: str, top_k: int = 3) -> list[str]:
     """
-    Retrieves context text chunks from the project's vector store.
+    Retrieves context text chunks from the project's vector store, applying
+    Decisions pre-retrieval gates, metadata filters, and CRAG sufficiency loop when enabled.
     """
     try:
+        decisions_active = is_decisions_enabled_for_project(project)
+        config = None
+        metadata_filters = None
+
+        if decisions_active:
+            from src.apps.decisions.models import ProjectDecisionConfig
+            from src.apps.decisions.services import run_pre_retrieval_decisions_gate
+
+            config = ProjectDecisionConfig.get_for_project(project)
+            gate_result = run_pre_retrieval_decisions_gate(query=query, project=project, config=config)
+            action = gate_result.get("action")
+            if action in ("BLOCK_INJECTION", "CLARIFY"):
+                return [f"[Decisions Gate: {action}] {(gate_result.get('response') or '').strip()}"]
+            metadata_filters = gate_result.get("metadata_filters")
+
         # If project uses PostgreSQL, verify port is reachable first to prevent noisy retry traces
         if getattr(project, "storage_type", "") == "postgres" or "postgres" in str(project.project_id).lower():
             if not is_postgres_port_open("127.0.0.1", 5432):
@@ -942,16 +1079,55 @@ def retrieve_project_context_chunks(project: Project, query: str, top_k: int = 3
             api_key=api_key
         ) if api_key else None
 
-        if embed_model:
+        from llama_index.core.embeddings import BaseEmbedding
+        if isinstance(embed_model, BaseEmbedding):
             Settings.embed_model = embed_model
 
         vector_store = get_vector_store(project.project_id)
         index = VectorStoreIndex.from_vector_store(
             vector_store,
-            embed_model=embed_model or Settings.embed_model
+            embed_model=embed_model if embed_model is not None else Settings.embed_model,
         )
-        retriever = index.as_retriever(similarity_top_k=top_k)
-        nodes = retriever.retrieve(query)
+
+        nodes = []
+        if metadata_filters is not None:
+            nodes = index.as_retriever(similarity_top_k=top_k, filters=metadata_filters).retrieve(query) or []
+        if not nodes:
+            nodes = index.as_retriever(similarity_top_k=top_k).retrieve(query) or []
+
+        if decisions_active and config and config.enable_crag_gate and nodes:
+            from src.apps.decisions.services import run_corrective_rag_loop
+
+            def _nodes_to_chunk_dicts(node_list) -> list[dict]:
+                return [
+                    {
+                        "source": (getattr(n, "metadata", {}) or {}).get("file_name", "doc"),
+                        "text": n.text,
+                    }
+                    for n in node_list
+                    if hasattr(n, "text") and n.text
+                ]
+
+            def _broadened_retrieve(rewritten_q: str) -> list[dict]:
+                try:
+                    extra_nodes = index.as_retriever(similarity_top_k=max(top_k, 5)).retrieve(rewritten_q) or []
+                    return _nodes_to_chunk_dicts(extra_nodes)
+                except Exception as crag_ret_exc:
+                    logger.warning(f"CRAG broadened benchmark retrieval failed: {crag_ret_exc}")
+                    return []
+
+            chunk_dicts = _nodes_to_chunk_dicts(nodes)
+            if chunk_dicts:
+                crag_res = run_corrective_rag_loop(
+                    query=query,
+                    chunks=chunk_dicts,
+                    retrieve_fn=_broadened_retrieve,
+                    config=config,
+                )
+                crag_contexts = [c["text"] for c in crag_res.get("chunks", []) if c.get("text")]
+                if crag_contexts:
+                    return crag_contexts
+
         contexts = [n.text for n in nodes if hasattr(n, "text") and n.text]
         if contexts:
             return contexts
@@ -1327,6 +1503,8 @@ def run_local_llm_benchmark_pipeline(
         pass
 
     run_id_str = str(run.id)
+    decisions_active = is_decisions_enabled_for_project(project)
+    run.decisions_enabled = decisions_active
     run.status = "RUNNING"
     run.started_at = timezone.now()
     run.save()
@@ -1427,6 +1605,45 @@ def run_local_llm_benchmark_pipeline(
                 model_answer = model_res["answer"]
                 raw_tps = model_res["tps"]
                 raw_reply_time = model_res["reply_time"]
+
+                if decisions_active and model_answer and not model_answer.startswith("["):
+                    from src.apps.decisions.models import ProjectDecisionConfig
+                    from src.apps.decisions.services import verify_or_regenerate_answer
+
+                    config = ProjectDecisionConfig.get_for_project(project)
+                    if config.enable_groundedness_check:
+                        def _strict_regenerate() -> str:
+                            strict_prompt = (
+                                "Answer the question ONLY using verifiable facts explicitly present in the context below. "
+                                "Include source names in brackets [source] and do not extrapolate.\n\n"
+                                f"Context:\n{context_text}\n\nQuestion: {question}"
+                            )
+                            if is_gemini:
+                                regen_res = query_gemini_model(
+                                    model_name=model_name,
+                                    prompt=strict_prompt,
+                                    system_prompt=base_system_prompt,
+                                )
+                            else:
+                                regen_res = query_local_ollama_model(
+                                    model_name=model_name,
+                                    prompt=strict_prompt,
+                                    system_prompt=base_system_prompt,
+                                )
+                            return regen_res.get("answer", "")
+
+                        verify_start = time.perf_counter()
+                        ground_res = verify_or_regenerate_answer(
+                            query=question,
+                            context_text=context_text,
+                            initial_answer=model_answer,
+                            regenerate_fn=_strict_regenerate,
+                            config=config,
+                        )
+                        verify_elapsed = max(time.perf_counter() - verify_start, 0.0)
+                        model_answer = ground_res.get("answer") or model_answer
+                        raw_reply_time = round(raw_reply_time + verify_elapsed, 2)
+
                 print(f"   ⚡ [{model_name}] Answer received: {raw_reply_time:.2f}s, {raw_tps:.1f} tok/s")
 
                 # 3. Compute normalized speed & formatting metrics

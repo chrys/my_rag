@@ -7,7 +7,7 @@ from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
-from src.apps.api.permissions import IsAdminOrProjectReadOnly
+from src.apps.api.permissions import IsAdminOrProjectReadOnly, IsAdminUserOnly
 from .models import Project, SystemPrompt
 from .serializers import (
     ProjectSerializer,
@@ -40,9 +40,11 @@ class ProjectViewSet(viewsets.ModelViewSet):
     lookup_value_regex = '[^/]+'  # Allow anything except forward slash in URL segment
 
     def get_permissions(self):
-        """Allow authenticated project owners to access prompt action"""
+        """Allow project owners for prompt, restrict decisions_config strictly to admin users."""
         if self.action == 'prompt':
             return [IsAuthenticated()]
+        if self.action == 'decisions_config':
+            return [IsAdminUserOnly()]
         return [permission() for permission in self.permission_classes]
     
     def get_queryset(self):
@@ -143,6 +145,24 @@ class ProjectViewSet(viewsets.ModelViewSet):
         docs = Document.objects.filter(project=project)
         
         serializer = DocumentListSerializer(docs, many=True)
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['get', 'put', 'patch', 'post'], url_path='decisions-config')
+    def decisions_config(self, request, pk=None):
+        """Get or update Gemini Decisions API configuration for this project."""
+        from src.apps.decisions.models import ProjectDecisionConfig
+        from src.apps.decisions.serializers import ProjectDecisionConfigSerializer
+
+        project = self.get_object()
+        config = ProjectDecisionConfig.get_for_project(project)
+
+        if request.method == 'GET':
+            return Response(ProjectDecisionConfigSerializer(config).data)
+
+        partial = request.method in ('PATCH', 'POST')
+        serializer = ProjectDecisionConfigSerializer(config, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
         return Response(serializer.data)
     
     @action(detail=False, methods=['get'])

@@ -96,6 +96,7 @@ INSTALLED_APPS = [
     'src.apps.evaluate.apps.EvaluateConfig',
     'src.apps.api.apps.ApiConfig',
     'src.apps.telemetry.apps.TelemetryConfig',
+    'src.apps.decisions.apps.DecisionsConfig',
 ]
 
 MIDDLEWARE = [
@@ -223,6 +224,10 @@ REMOTE_POSTGRES_CONFIG = {
     'HOST': os.getenv('postgres_host', 'localhost'),
     'PORT': os.getenv('postgres_port', '5432'),
 }
+
+# Gemini Decisions API (gemini-decision-1) default thresholds
+DECISIONS_CHUNK_QUALITY_THRESHOLD = float(os.getenv("DECISIONS_CHUNK_QUALITY_THRESHOLD", "2.2"))
+DECISIONS_LIVE_API_ENABLED = True
 
 
 

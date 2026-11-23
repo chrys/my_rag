@@ -47,7 +47,18 @@
     <div class="border border-gray-200 dark:border-gray-700 rounded-xl overflow-hidden bg-white dark:bg-gray-800 shadow-sm">
         <div class="px-5 py-4 border-b border-gray-150 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-900/50 flex justify-between items-center">
             <div class="space-y-0.5">
-                <h3 class="text-sm font-bold text-gray-800 dark:text-gray-200">Synthetic QA Recall Citation Logs</h3>
+                <div class="flex flex-wrap items-center gap-2">
+                    <h3 class="text-sm font-bold text-gray-800 dark:text-gray-200">Synthetic QA Recall Citation Logs</h3>
+                    {% if results.decisions_enabled %}
+                    <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 uppercase tracking-wider">
+                        Decisions API: ON
+                    </span>
+                    {% else %}
+                    <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-slate-200 text-slate-700 border border-slate-300 uppercase tracking-wider">
+                        Decisions API: OFF (Baseline)
+                    </span>
+                    {% endif %}
+                </div>
                 <p class="text-xs text-gray-400">Verifying target: {{ document.display_name }}</p>
             </div>
         </div>

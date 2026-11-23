@@ -18,8 +18,8 @@ class EvaluationDatasetAdmin(admin.ModelAdmin):
 
 @admin.register(EvaluationRun)
 class EvaluationRunAdmin(admin.ModelAdmin):
-    list_display = ("id", "project", "status", "started_at", "completed_at")
-    list_filter = ("status", "project", "started_at")
+    list_display = ("id", "project", "decisions_enabled", "status", "started_at", "completed_at")
+    list_filter = ("status", "decisions_enabled", "project", "started_at")
     search_fields = ("id", "project__display_name")
     readonly_fields = ("started_at",)
 
@@ -32,8 +32,8 @@ class EvaluationResultMetricsAdmin(admin.ModelAdmin):
 
 @admin.register(LocalLLMEvaluationRun)
 class LocalLLMEvaluationRunAdmin(admin.ModelAdmin):
-    list_display = ("id", "project", "dataset_name", "total_questions", "best_model", "best_overall_score", "status", "started_at")
-    list_filter = ("status", "project", "started_at")
+    list_display = ("id", "project", "decisions_enabled", "dataset_name", "total_questions", "best_model", "best_overall_score", "status", "started_at")
+    list_filter = ("status", "decisions_enabled", "project", "started_at")
     search_fields = ("id", "project__display_name", "best_model")
     readonly_fields = ("started_at", "completed_at")
 

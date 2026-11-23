@@ -73,6 +73,10 @@ class EvaluationRun(models.Model):
         default="PENDING",
         help_text="Current state of the evaluation run"
     )
+    decisions_enabled = models.BooleanField(
+        default=False,
+        help_text="Whether Gemini Decisions API was enabled for this evaluation run"
+    )
     error_message = models.TextField(blank=True, help_text="Error details if status is FAILED")
 
     class Meta:
@@ -130,6 +134,10 @@ class ManualEvaluationRun(models.Model):
         choices=SOURCE_CHOICES,
         default="MANUAL_INPUT",
         help_text="Origin of the question set"
+    )
+    decisions_enabled = models.BooleanField(
+        default=False,
+        help_text="Whether Gemini Decisions API was enabled for this manual evaluation session"
     )
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -225,6 +233,10 @@ class LocalLLMEvaluationRun(models.Model):
         choices=STATUS_CHOICES,
         default="PENDING",
         help_text="Current state of the local LLM benchmark run"
+    )
+    decisions_enabled = models.BooleanField(
+        default=False,
+        help_text="Whether Gemini Decisions API was enabled for this benchmark run"
     )
     best_model = models.CharField(
         max_length=128,

@@ -48,9 +48,41 @@ DEFAULT_EXCLUDES = [
     ".obsidian",
     ".trash",
     ".DS_Store",
+    "tmp_test_dir",
+    "logs",
+    "rag_data",
+]
+
+CODE_DEFAULT_EXCLUDES = [
+    ".agents",
+    ".opencode",
+    "Design",
+    "Testing",
+    "migrations",
+    "live_configuration",
+    "codebundle.md",
+    "compiled_llm_context*.md",
+    "*.pyc",
 ]
 
 SUPPORTED_EXTENSIONS = {".md", ".csv"}
+
+EXTENSION_LANG_MAP = {
+    ".py": "python",
+    ".html": "html",
+    ".js": "javascript",
+    ".css": "css",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".json": "json",
+    ".toml": "toml",
+    ".sh": "bash",
+    ".sql": "sql",
+    ".ini": "ini",
+    ".txt": "text",
+}
+
+CODE_EXTENSIONS = {".md", ".py", ".html", ".js", ".css", ".yaml", ".yml", ".sh", ".ini"}
 
 
 @dataclass
@@ -427,12 +459,38 @@ def parse_csv_file(file_path: Path, base_dir: Path, csv_mode: str = "auto") -> M
     )
 
 
+def parse_code_file(file_path: Path, base_dir: Path) -> MarkdownDoc:
+    """Reads a source code or config file and wraps it in a fenced Markdown code block."""
+    try:
+        relative_path = str(file_path.relative_to(base_dir))
+    except ValueError:
+        relative_path = file_path.name
+
+    content = read_file_text_with_fallback(file_path).strip()
+    size_bytes = len(content.encode("utf-8"))
+    word_count = len(content.split())
+    lang = EXTENSION_LANG_MAP.get(file_path.suffix.lower(), "")
+    fenced_body = f"```{lang}\n{content}\n```" if content else f"```{lang}\n```"
+
+    return MarkdownDoc(
+        file_path=file_path,
+        relative_path=relative_path,
+        title=relative_path,
+        body=fenced_body,
+        word_count=word_count,
+        size_bytes=size_bytes,
+        source_type=lang or "code",
+    )
+
+
 def parse_source_file(file_path: Path, base_dir: Path, csv_mode: str = "auto") -> MarkdownDoc:
-    """Dispatches parsing based on file extension (.md or .csv)."""
+    """Dispatches parsing based on file extension (.md, .csv, or source code)."""
     ext = file_path.suffix.lower()
     if ext == ".csv":
         return parse_csv_file(file_path, base_dir, csv_mode=csv_mode)
-    return parse_markdown_file(file_path, base_dir)
+    if ext == ".md":
+        return parse_markdown_file(file_path, base_dir)
+    return parse_code_file(file_path, base_dir)
 
 
 def should_exclude(path: Path, exclude_patterns: List[str], base_dir: Path) -> bool:
@@ -501,6 +559,7 @@ def generate_compiled_markdown(
     docs: List[MarkdownDoc],
     source_path: Path,
     include_toc: bool = True,
+    compact: bool = False,
 ) -> str:
     """
     Generates a structured, unified markdown document from parsed documents.
@@ -511,6 +570,21 @@ def generate_compiled_markdown(
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
     lines: List[str] = []
+
+    if compact:
+        lines.append(f"# Compiled Source Context ({total_docs} files, {total_bytes / 1024:.1f} KB)")
+        lines.append("")
+        if include_toc and total_docs > 0:
+            lines.append("## Files")
+            for doc in docs:
+                lines.append(f"- `{doc.relative_path}`")
+            lines.append("")
+        for doc in docs:
+            lines.append(f"## `{doc.relative_path}`")
+            lines.append("")
+            lines.append(doc.body)
+            lines.append("")
+        return "\n".join(lines)
 
     # LLM Context Header
     lines.append("# Compiled Markdown Knowledge Base")
@@ -641,6 +715,28 @@ def main() -> int:
         help="Include a Table of Contents summary table at the top.",
     )
     parser.add_argument(
+        "--code",
+        action="store_true",
+        help="Export source code (.py, .html, .js, .css, .yaml, .sh, .ini, .md) while auto-excluding migrations, Design/, Testing/, and old context bundles.",
+    )
+    parser.add_argument(
+        "--extensions",
+        type=str,
+        default="",
+        help="Comma-separated file extensions to include (e.g. '.py,.html,.js,.md'). Overrides defaults.",
+    )
+    parser.add_argument(
+        "--compact",
+        action="store_true",
+        help="Omit per-file metadata blocks, HTML anchors, and section outlines to minimize token/byte size.",
+    )
+    parser.add_argument(
+        "--max-file-kb",
+        type=float,
+        default=0.0,
+        help="Skip individual files larger than this size in KB (0 = no limit).",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Perform a dry run to inspect matched files without writing output.",
@@ -654,15 +750,37 @@ def main() -> int:
         return 1
 
     exclude_patterns = [p.strip() for p in args.exclude.split(",") if p.strip()]
+    if args.code:
+        exclude_patterns = CODE_DEFAULT_EXCLUDES + exclude_patterns
+
+    output_file = Path(args.output).expanduser().resolve() if args.output != "-" else None
+    if output_file is not None:
+        exclude_patterns.append(output_file.name)
+
+    allowed_extensions: set[str]
+    if args.extensions.strip():
+        allowed_extensions = {
+            ext if ext.startswith(".") else f".{ext}"
+            for ext in (e.strip().lower() for e in args.extensions.split(",") if e.strip())
+        }
+    elif args.code:
+        allowed_extensions = CODE_EXTENSIONS
+    else:
+        allowed_extensions = SUPPORTED_EXTENSIONS
 
     raw_files = collect_source_files(
         input_path=input_path,
         recursive=args.recursive,
         exclude_patterns=exclude_patterns,
+        allowed_extensions=allowed_extensions,
     )
 
+    if args.max_file_kb and args.max_file_kb > 0:
+        max_bytes = int(args.max_file_kb * 1024)
+        raw_files = [f for f in raw_files if f.stat().st_size <= max_bytes]
+
     if not raw_files:
-        print(f"No supported files (.md, .csv) found in '{input_path}'.", file=sys.stderr)
+        print(f"No supported files found in '{input_path}'.", file=sys.stderr)
         return 0
 
     base_dir = input_path if input_path.is_dir() else input_path.parent
@@ -694,6 +812,7 @@ def main() -> int:
             docs=docs,
             source_path=input_path,
             include_toc=args.toc,
+            compact=args.compact,
         )
 
     if args.output == "-":

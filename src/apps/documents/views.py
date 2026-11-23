@@ -546,6 +546,7 @@ def upload_document(request, store_id):
                 
                 if success:
                     if project:
+                        extracted_meta = getattr(pipeline, 'last_extracted_metadata', {}) or {}
                         Document.objects.update_or_create(
                             project=project,
                             document_name=filename,
@@ -553,6 +554,7 @@ def upload_document(request, store_id):
                                 'display_name': filename,
                                 'state': 'INDEXED',
                                 'chunking_strategy': chunking_strategy,
+                                'custom_metadata': extracted_meta,
                                 'error_message': '',
                                 'indexed_at': timezone.now(),
                                 'is_expired_checked': is_expired_checked,

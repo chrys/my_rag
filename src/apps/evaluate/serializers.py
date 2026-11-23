@@ -19,7 +19,7 @@ class EvaluationRunSerializer(serializers.ModelSerializer):
         model = EvaluationRun
         fields = [
             "id", "project", "started_at", "completed_at",
-            "status", "error_message"
+            "status", "decisions_enabled", "error_message"
         ]
         read_only_fields = ["started_at", "completed_at"]
 

@@ -100,3 +100,29 @@ def test_collect_source_files(tmp_path: Path):
     assert "note1.md" in names
     assert "sheet.csv" in names
     assert "ignore.tmp" not in names
+
+
+def test_parse_code_file_and_compact_output(tmp_path: Path):
+    py_file = tmp_path / "app.py"
+    py_file.write_text("def hello():\n    return 'world'\n", encoding="utf-8")
+
+    doc = parse_source_file(py_file, tmp_path)
+    assert doc.source_type == "python"
+    assert "```python\ndef hello():\n    return 'world'\n```" == doc.body
+
+    compact_md = generate_compiled_markdown([doc], tmp_path, include_toc=False, compact=True)
+    assert "## `app.py`" in compact_md
+    assert "Sections Outline" not in compact_md
+    assert "<document" not in compact_md
+
+
+def test_collect_source_files_excludes_tmp_test_dir(tmp_path: Path):
+    tmp_dir = tmp_path / "tmp_test_dir"
+    tmp_dir.mkdir()
+    (tmp_dir / "junk.md").write_text("# Junk", encoding="utf-8")
+    (tmp_path / "real.py").write_text("x = 1\n", encoding="utf-8")
+
+    files = collect_source_files(tmp_path, recursive=True, allowed_extensions={".md", ".py"})
+    names = {f.name for f in files}
+    assert "real.py" in names
+    assert "junk.md" not in names

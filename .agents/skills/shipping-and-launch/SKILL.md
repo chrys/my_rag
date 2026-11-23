@@ -7,219 +7,166 @@ description: Prepares production launches. Use when preparing to deploy to produ
 
 ## Overview
 
-Ship with confidence. The goal is not just to deploy — it's to deploy safely, with monitoring in place, a rollback plan ready, and a clear understanding of what success looks like. Every launch should be reversible, observable, and incremental.
+Ship with confidence. The goal is not just to deploy `my_rag` — it's to deploy safely, with telemetry and error monitoring in place, a rollback plan ready, and clear verification. Every release should be reversible, observable, and verified via `./deploy.sh --dry-run` before pushing to production.
 
 ## When to Use
 
-- Deploying a feature to production for the first time
+- Deploying a feature to production via `./deploy.sh` and `myVPS3`
 - Releasing a significant change to users
-- Migrating data or infrastructure
-- Opening a beta or early access program
+- Migrating Django schemas or PostgreSQL (`pgvector`) data
+- Updating `live_configuration/` systemd/nginx settings
 - Any deployment that carries risk (all of them)
 
 ## The Pre-Launch Checklist
 
 ### Code Quality
 
-- [ ] All tests pass (unit, integration, e2e)
-- [ ] Build succeeds with no warnings
-- [ ] Lint and type checking pass
-- [ ] Code reviewed and approved
-- [ ] No TODO comments that should be resolved before launch
-- [ ] No `console.log` debugging statements in production code
-- [ ] Error handling covers expected failure modes
+- [ ] All unit and regression tests pass: `DJANGO_ENV=testing .venv/bin/pytest Testing/unit Testing/regression -q --tb=short`
+- [ ] Django system check passes: `.venv/bin/python manage.py check -v 0`
+- [ ] No ungenerated migrations: `.venv/bin/python manage.py makemigrations --check --dry-run -v 0`
+- [ ] Deployment dry-run passes: `./deploy.sh --dry-run`
+- [ ] Code reviewed against `code-review-and-quality`
+- [ ] No leftover `print()` debugging statements in `src/` or `src/apps/` (use `logging.getLogger(__name__)`)
+- [ ] Error handling covers external AI/DB/OAuth failure modes
 
 ### Security
 
-- [ ] No secrets in code or version control
-- [ ] `npm audit` shows no critical or high vulnerabilities
-- [ ] Input validation on all user-facing endpoints
-- [ ] Authentication and authorization checks in place
-- [ ] Security headers configured (CSP, HSTS, etc.)
-- [ ] Rate limiting on authentication endpoints
-- [ ] CORS configured to specific origins (not wildcard)
+- [ ] No secrets in code or git (API keys, OAuth client JSONs stay in `.env` and `git_ignore/`)
+- [ ] Python dependencies reviewed across `requirements/requirements.txt`, `requirements/requirements-ai.txt`, and `requirements/requirements-prod.txt`
+- [ ] Input validation and DRF serializer checks on all user-facing endpoints
+- [ ] `@login_required`, `_user_can_access_project`, and RBAC (`IsAdminUserOnly`, `IsAdminOrProjectReadOnly`, project-scoped `APIKey`) verified
+- [ ] `{% csrf_token %}` present on HTML forms; `SECRET_KEY` and `HEALTH_CHECK_KEY` configured in production `.env`
+- [ ] `ALLOWED_HOSTS` and `CORS_ALLOWED_ORIGINS` locked down in `src/apps/my_rag_project/settings/production.py`
 
 ### Performance
 
-- [ ] Core Web Vitals within "Good" thresholds
-- [ ] No N+1 queries in critical paths
-- [ ] Images optimized (compression, responsive sizes, lazy loading)
-- [ ] Bundle size within budget
-- [ ] Database queries have appropriate indexes
-- [ ] Caching configured for static assets and repeated queries
+- [ ] No N+1 ORM queries in critical paths (`select_related` / `prefetch_related`)
+- [ ] Long-running sync/eval/telemetry tasks execute in background threads without blocking HTTP workers
+- [ ] PostgreSQL (`pgvector`) indexes and connection timeouts configured properly
+- [ ] Static assets collected cleanly via `manage.py collectstatic` / `WhiteNoise`
+- [ ] No large unbounded querysets on dashboard or monitor inbox views
 
-### Accessibility
+### Accessibility & Frontend
 
-- [ ] Keyboard navigation works for all interactive elements
-- [ ] Screen reader can convey page content and structure
-- [ ] Color contrast meets WCAG 2.1 AA (4.5:1 for text)
-- [ ] Focus management correct for modals and dynamic content
-- [ ] Error messages are descriptive and associated with form fields
-- [ ] No accessibility warnings in axe-core or Lighthouse
+- [ ] Keyboard navigation and focus states work for modals in `templates/partials/` and `templates/dashboard/partials/`
+- [ ] Form errors display cleanly via HTMX error containers
+- [ ] Vanilla JS in `static/js/` produces zero browser console errors
 
 ### Infrastructure
 
-- [ ] Environment variables set in production
-- [ ] Database migrations applied (or ready to apply)
-- [ ] DNS and SSL configured
-- [ ] CDN configured for static assets
-- [ ] Logging and error reporting configured
-- [ ] Health check endpoint exists and responds
+- [ ] Production environment variables (`DJANGO_ENV=production`, `SECRET_KEY`, `HEALTH_CHECK_KEY`, DB credentials, provider keys) verified
+- [ ] Django migrations ready to apply cleanly (`.venv/bin/python manage.py migrate`)
+- [ ] Systemd services and nginx configs in `live_configuration/` (`rag-dashboard.service`, `rag-api-dashboard.service`, `fasolaki.com`) verified
+- [ ] Gunicorn settings (`src/rag-api-gunicorn.conf.py`) and worker limits verified
+- [ ] `logs/django.log` and Sentry/Bugsink reporting active (`DJANGO_ENV=production`)
+- [ ] `/api/ping/` and `/api/health/` respond `200` with `HEALTH_CHECK_KEY`
 
 ### Documentation
 
-- [ ] README updated with any new setup requirements
-- [ ] API documentation current
-- [ ] ADRs written for any architectural decisions
-- [ ] Changelog updated
-- [ ] User-facing documentation updated (if applicable)
+- [ ] `README.md` updated with any new setup requirements
+- [ ] `Documentation/API/external_swagger.yaml` and `Documentation/API/swgger.yaml` synced with all API changes
+- [ ] Sprint changelog written under `Design/<Month-YY>/<Sprint>/`
+- [ ] `Testing/regression/README.md` updated for any bug fixes
 
 ## Feature Flag Strategy
 
-Ship behind feature flags to decouple deployment from release:
+Ship risky features behind settings/environment flags to decouple deployment from release:
 
-```typescript
-// Feature flag check
-const flags = await getFeatureFlags(userId);
+```python
+import os
+from django.conf import settings
 
-if (flags.taskSharing) {
-  // New feature: task sharing
-  return <TaskSharingPanel task={task} />;
-}
 
-// Default: existing behavior
-return null;
+def is_new_pipeline_enabled(user) -> bool:
+    """Enable new behavior only when explicitly toggled or for staff testing."""
+    global_flag = getattr(settings, "ENABLE_NEW_RAG_PIPELINE", os.getenv("ENABLE_NEW_RAG_PIPELINE") == "true")
+    return bool(global_flag or getattr(user, "is_staff", False))
 ```
 
 **Feature flag lifecycle:**
 
 ```
 1. DEPLOY with flag OFF     → Code is in production but inactive
-2. ENABLE for team/beta     → Internal testing in production environment
-3. GRADUAL ROLLOUT          → 5% → 25% → 50% → 100% of users
-4. MONITOR at each stage    → Watch error rates, performance, user feedback
-5. CLEAN UP                 → Remove flag and dead code path after full rollout
+2. ENABLE for staff/beta    → Internal verification in production (/rag/)
+3. ENABLE globally          → Full rollout after telemetry looks clean
+4. MONITOR                  → Watch telemetry KPIs, error rate, and P95 latency
+5. CLEAN UP                 → Remove flag and dead code path after stable rollout
 ```
 
 **Rules:**
-- Every feature flag has an owner and an expiration date
-- Clean up flags within 2 weeks of full rollout
+- Every feature flag has an owner and cleanup target
 - Don't nest feature flags (creates exponential combinations)
-- Test both flag states (on and off) in CI
+- Test both flag states (`True` and `False`) in `Testing/unit/`
 
 ## Staged Rollout
 
 ### The Rollout Sequence
 
 ```
-1. DEPLOY to staging
-   └── Full test suite in staging environment
-   └── Manual smoke test of critical flows
+1. LOCAL DRY RUN
+   └── Run DJANGO_ENV=testing .venv/bin/pytest Testing/unit Testing/regression -q --tb=short
+   └── Run ./deploy.sh --dry-run (verifies clean git status and tests)
 
-2. DEPLOY to production (feature flag OFF)
-   └── Verify deployment succeeded (health check)
-   └── Check error monitoring (no new errors)
+2. DEPLOY to production (user executes ./deploy.sh after committing)
+   └── Verify /api/ping/ and /api/health/ return 200
+   └── Check logs/django.log and Sentry/Bugsink (no new errors)
 
-3. ENABLE for team (flag ON for internal users)
-   └── Team uses the feature in production
-   └── 24-hour monitoring window
+3. STAFF VERIFICATION
+   └── Verify critical flows in /rag/ (project load, document upload, chat SSE, monitor inbox)
+   └── Inspect RAGTraceLog KPIs in Telemetry Monitor
 
-4. CANARY rollout (flag ON for 5% of users)
-   └── Monitor error rates, latency, user behavior
-   └── Compare metrics: canary vs. baseline
-   └── 24-48 hour monitoring window
-   └── Advance only if all thresholds pass (see table below)
-
-5. GRADUAL increase (25% -> 50% -> 100%)
-   └── Same monitoring at each step
-   └── Ability to roll back to previous percentage at any point
-
-6. FULL rollout (flag ON for all users)
-   └── Monitor for 1 week
-   └── Clean up feature flag
+4. FULL MONITORING WINDOW
+   └── Watch error rate, P95 latency, and Gunicorn worker stability
+   └── Keep rollback steps ready
 ```
 
 ### Rollout Decision Thresholds
 
-Use these thresholds to decide whether to advance, hold, or roll back at each stage:
-
 | Metric | Advance (green) | Hold and investigate (yellow) | Roll back (red) |
 |--------|-----------------|-------------------------------|-----------------|
-| Error rate | Within 10% of baseline | 10-100% above baseline | >2x baseline |
+| Error rate (`RAGTraceLog` / HTTP 5xx) | Within 10% of baseline | 10-100% above baseline | >2x baseline |
 | P95 latency | Within 20% of baseline | 20-50% above baseline | >50% above baseline |
-| Client JS errors | No new error types | New errors at <0.1% of sessions | New errors at >0.1% of sessions |
-| Business metrics | Neutral or positive | Decline <5% (may be noise) | Decline >5% |
+| Client JS / HTMX errors | No new error types | Isolated non-blocking warnings | Broken core flow |
 
 ### When to Roll Back
 
 Roll back immediately if:
 - Error rate increases by more than 2x baseline
 - P95 latency increases by more than 50%
-- User-reported issues spike
-- Data integrity issues detected
-- Security vulnerability discovered
+- Data integrity or tenant isolation issues are detected
+- Security vulnerability or broken auth is discovered
 
 ## Monitoring and Observability
 
 ### What to Monitor
 
 ```
-Application metrics:
-├── Error rate (total and by endpoint)
-├── Response time (p50, p95, p99)
-├── Request volume
-├── Active users
-└── Key business metrics (conversion, engagement)
+Application metrics (src/apps/telemetry/ & logs/django.log):
+├── Error rate (HTTP 5xx, RAGTraceLog status=ERROR / TIMED_OUT / MAX_TURNS_EXCEEDED)
+├── Response time (P50, P95 latency_ms)
+├── Token consumption (total_tokens, avg_tokens_per_turn)
+└── API usage logs (APIUsage status_code & response_time_ms)
 
 Infrastructure metrics:
-├── CPU and memory utilization
-├── Database connection pool usage
-├── Disk space
-├── Network latency
-└── Queue depth (if applicable)
-
-Client metrics:
-├── Core Web Vitals (LCP, INP, CLS)
-├── JavaScript errors
-├── API error rates from client perspective
-└── Page load time
+├── Gunicorn worker health (rag-dashboard.service, rag-api-dashboard.service)
+├── Remote PostgreSQL (pgvector) connectivity and connection timeouts
+├── Disk space (rag_data/, logs/)
+└── External provider errors (Google File Search, LiteLLM/Gemini, Ollama)
 ```
 
 ### Error Reporting
 
-```typescript
-// Set up error boundary with reporting
-class ErrorBoundary extends React.Component {
-  componentDidCatch(error: Error, info: React.ErrorInfo) {
-    // Report to error tracking service
-    reportError(error, {
-      componentStack: info.componentStack,
-      userId: getCurrentUser()?.id,
-      page: window.location.pathname,
-    });
-  }
+```python
+import logging
+from django.http import JsonResponse
 
-  render() {
-    if (this.state.hasError) {
-      return <ErrorFallback onRetry={() => this.setState({ hasError: false })} />;
-    }
-    return this.props.children;
-  }
-}
+logger = logging.getLogger(__name__)
 
-// Server-side error reporting
-app.use((err: Error, req: Request, res: Response, next: NextFunction) => {
-  reportError(err, {
-    method: req.method,
-    url: req.url,
-    userId: req.user?.id,
-  });
 
-  // Don't expose internals to users
-  res.status(500).json({
-    error: { code: 'INTERNAL_ERROR', message: 'Something went wrong' },
-  });
-});
+def custom_error_500(request) -> JsonResponse:
+    """Return structured 500 JSON without leaking internal tracebacks."""
+    logger.exception("Unhandled server error on %s %s", request.method, request.path)
+    return JsonResponse({"error": "Internal Server Error"}, status=500)
 ```
 
 ### Post-Launch Verification
@@ -227,12 +174,11 @@ app.use((err: Error, req: Request, res: Response, next: NextFunction) => {
 In the first hour after launch:
 
 ```
-1. Check health endpoint returns 200
-2. Check error monitoring dashboard (no new error types)
-3. Check latency dashboard (no regression)
-4. Test the critical user flow manually
-5. Verify logs are flowing and readable
-6. Confirm rollback mechanism works (dry run if possible)
+1. Check /api/ping/ and /api/health/ return 200
+2. Check Sentry/Bugsink and logs/django.log for new tracebacks
+3. Check Telemetry Monitor KPIs (error rate and P95 latency)
+4. Smoke-test login, project switching, document query, and chat SSE stream
+5. Confirm rollback steps are clear
 ```
 
 ## Rollback Strategy
@@ -243,68 +189,57 @@ Every deployment needs a rollback plan before it happens:
 ## Rollback Plan for [Feature/Release]
 
 ### Trigger Conditions
-- Error rate > 2x baseline
+- Error rate > 2x baseline or broken auth/SSE stream
 - P95 latency > [X]ms
-- User reports of [specific issue]
+- Migration or PostgreSQL connectivity errors
 
 ### Rollback Steps
-1. Disable feature flag (if applicable)
+1. Disable feature flag in production `.env` and restart Gunicorn (if flagged)
    OR
-1. Deploy previous version: `git revert <commit> && git push`
-2. Verify rollback: health check, error monitoring
-3. Communicate: notify team of rollback
+1. User reverts the commit and re-deploys the previous known-good revision via `./deploy.sh`
+2. Verify rollback via `/api/health/`, `logs/django.log`, and Telemetry Monitor
+3. Notify stakeholders of rollback
 
 ### Database Considerations
-- Migration [X] has a rollback: `npx prisma migrate rollback`
+- Reversible Django migration: `.venv/bin/python manage.py migrate <app_label> <previous_migration>`
 - Data inserted by new feature: [preserved / cleaned up]
-
-### Time to Rollback
-- Feature flag: < 1 minute
-- Redeploy previous version: < 5 minutes
-- Database rollback: < 15 minutes
 ```
+
 ## See Also
 
-- For the project-wide Definition of Done that every change must clear before this checklist, see `references/definition-of-done.md`
-- For security pre-launch checks, see `references/security-checklist.md`
-- For performance pre-launch checklist, see `references/performance-checklist.md`
-- For accessibility verification before launch, see `references/accessibility-checklist.md`
+- [AGENTS.md](../../../AGENTS.md) — Universal invariants and read-only git rules
+- [src/apps/api/AGENTS.md](../../../src/apps/api/AGENTS.md) — API governance, health checks, and OpenAPI sync
+- [deploy.sh](../../../deploy.sh) — Project deployment script
 
 ## Common Rationalizations
 
 | Rationalization | Reality |
 |---|---|
-| "It works in staging, it'll work in production" | Production has different data, traffic patterns, and edge cases. Monitor after deploy. |
-| "We don't need feature flags for this" | Every feature benefits from a kill switch. Even "simple" changes can break things. |
-| "Monitoring is overhead" | Not having monitoring means you discover problems from user complaints instead of dashboards. |
-| "We'll add monitoring later" | Add it before launch. You can't debug what you can't see. |
-| "Rolling back is admitting failure" | Rolling back is responsible engineering. Shipping a broken feature is the failure. |
+| "It passes in SQLite testing, it'll work in production" | Production uses `DJANGO_ENV=production` and PostgreSQL (`pgvector`). Verify checks, migrations, and config. |
+| "We can skip tests with `--skip-tests` to save time" | Skipping tests ships regressions directly to `myVPS3`. Always run the suite first. |
+| "Monitoring is overhead" | Without `RAGTraceLog` and `logs/django.log` checks, users find production errors before you do. |
+| "Rolling back is admitting failure" | Rolling back is responsible engineering. Leaving a broken release live is the failure. |
 
 ## Red Flags
 
-- Deploying without a rollback plan
-- No monitoring or error reporting in production
-- Big-bang releases (everything at once, no staging)
-- Feature flags with no expiration or owner
-- No one monitoring the deploy for the first hour
-- Production environment configuration done by memory, not code
-- "It's Friday afternoon, let's ship it"
+- Deploying without a rollback plan or reversible migration path
+- Modifying production configuration by memory instead of updating `live_configuration/` / settings
+- Ignoring `Documentation/API/` Swagger sync before shipping API changes
+- Leaving `DEBUG=True` or test credentials in production `.env`
+- Not checking `/api/health/` and `logs/django.log` after deploy
 
 ## Verification
 
 Before deploying:
 
 - [ ] Pre-launch checklist completed (all sections green)
-- [ ] Feature flag configured (if applicable)
-- [ ] Rollback plan documented
-- [ ] Monitoring dashboards set up
-- [ ] Team notified of deployment
+- [ ] `DJANGO_ENV=testing .venv/bin/pytest Testing/unit Testing/regression -q --tb=short` passes
+- [ ] `.venv/bin/python manage.py check -v 0` and `makemigrations --check --dry-run -v 0` pass
+- [ ] Rollback plan and migration reversal path documented
 
 After deploying:
 
-- [ ] Health check returns 200
-- [ ] Error rate is normal
+- [ ] `/api/ping/` and `/api/health/` return 200
+- [ ] Error rate in `logs/django.log` / Sentry / Telemetry Monitor is normal
 - [ ] Latency is normal
-- [ ] Critical user flow works
-- [ ] Logs are flowing
-- [ ] Rollback tested or verified ready
+- [ ] Critical user flows work end-to-end

@@ -618,7 +618,9 @@ def dashboard_view(request):
     
     # Add tab-specific data if needed
     if current_project:
-        if active_tab == "prompt":
+        if active_tab == "parameters":
+            context.update(_build_decision_config_context(current_project))
+        elif active_tab == "prompt":
             from .models import SystemPrompt
             prompt_obj = SystemPrompt.objects.filter(project=current_project).first()
             context["prompt_content"] = prompt_obj.content if prompt_obj else ""
@@ -642,6 +644,92 @@ def dashboard_view(request):
     if request.headers.get("HX-Request") and not request.GET.get("project_id"):
         return render(request, "dashboard/workspace.html", context)
     return render(request, "dashboard/base.html", context)
+
+
+def _build_decision_config_context(project: Project) -> dict:
+    """Return template context for Postgres ProjectDecisionConfig fields."""
+    if not project or project.storage_type != "postgres":
+        return {"decision_config": None}
+
+    import json
+    from src.apps.decisions.models import ProjectDecisionConfig
+
+    cfg = ProjectDecisionConfig.get_for_project(project)
+    return {
+        "decision_config": cfg,
+        "decision_category_choices_json": json.dumps(cfg.document_category_choices, indent=2),
+        "decision_audience_choices_json": json.dumps(cfg.target_audience_choices, indent=2),
+        "decision_sensitivity_choices_json": json.dumps(cfg.sensitivity_level_choices, indent=2),
+        "decision_jurisdiction_choices_json": json.dumps(cfg.applicable_jurisdiction_choices, indent=2),
+    }
+
+
+def _update_decision_config_from_post(project: Project, post_data, user=None) -> None:
+    """Persist ProjectDecisionConfig toggles, thresholds, and taxonomy JSON for admin users only."""
+    is_admin = bool(user and (getattr(user, "is_staff", False) or getattr(user, "is_superuser", False)))
+    if not is_admin or not project or project.storage_type != "postgres" or not post_data.get("decisions_section_present"):
+        return
+
+    import json
+    from src.apps.decisions.models import ProjectDecisionConfig
+
+    cfg = ProjectDecisionConfig.get_for_project(project)
+    bool_fields = [
+        "is_enabled",
+        "enable_batch_metadata_tagging",
+        "enable_chunk_quality_filter",
+        "enable_pre_retrieval_filters",
+        "enable_ambiguity_check",
+        "enable_crag_gate",
+        "enable_crag_web_fallback",
+        "enable_groundedness_check",
+        "enable_injection_shield",
+    ]
+    for field_name in bool_fields:
+        setattr(cfg, field_name, bool(post_data.get(field_name)))
+
+    float_bounds = {
+        "chunk_quality_threshold": (0.0, 4.0),
+        "metadata_filter_confidence": (0.0, 1.0),
+        "ambiguity_threshold": (0.0, 4.0),
+        "crag_sufficiency_threshold": (0.0, 1.0),
+        "groundedness_threshold": (0.0, 1.0),
+        "citation_accuracy_threshold": (0.0, 4.0),
+        "injection_threshold": (0.0, 1.0),
+    }
+    for field_name, (low, high) in float_bounds.items():
+        raw_val = post_data.get(field_name)
+        if raw_val not in (None, ""):
+            try:
+                parsed_val = float(raw_val)
+                if low <= parsed_val <= high:
+                    setattr(cfg, field_name, parsed_val)
+            except (TypeError, ValueError):
+                pass
+
+    taxonomy_fields = [
+        "document_category_choices",
+        "target_audience_choices",
+        "sensitivity_level_choices",
+        "applicable_jurisdiction_choices",
+    ]
+    for field_name in taxonomy_fields:
+        raw_json = post_data.get(field_name)
+        if raw_json and str(raw_json).strip():
+            try:
+                parsed_json = json.loads(raw_json)
+                if isinstance(parsed_json, dict) and len(parsed_json) >= 2:
+                    cleaned = {
+                        str(k).strip(): str(v).strip()
+                        for k, v in parsed_json.items()
+                        if str(k).strip() and str(k).strip() != "any"
+                    }
+                    if len(cleaned) >= 2:
+                        setattr(cfg, field_name, dict(list(cleaned.items())[:254]))
+            except (TypeError, ValueError):
+                pass
+
+    cfg.save()
 
 
 @login_required
@@ -669,6 +757,7 @@ def project_parameters_view(request, store_id):
         project.disable_thinking = bool(request.POST.get("disable_thinking"))
         project.is_active = bool(request.POST.get("is_active"))
         project.save()
+        _update_decision_config_from_post(project, request.POST, user=request.user)
         success_message = "Project parameters saved successfully."
 
     context = {
@@ -676,6 +765,7 @@ def project_parameters_view(request, store_id):
         "current_project": project,
         "active_tab": "parameters",
         "success_message": success_message,
+        **_build_decision_config_context(project),
     }
     if request.headers.get("HX-Request"):
         return render(request, "dashboard/partials/parameters.html", context)

@@ -2,7 +2,18 @@
     <!-- Header with Aggregated Score Grid -->
     <div class="p-6 border-b border-slate-100 bg-slate-50/50 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div class="space-y-1">
-            <h2 class="text-xl font-extrabold text-slate-800">Ragas Benchmark Results</h2>
+            <div class="flex flex-wrap items-center gap-2">
+                <h2 class="text-xl font-extrabold text-slate-800">Ragas Benchmark Results</h2>
+                {% if run.decisions_enabled %}
+                <span class="px-2.5 py-0.5 text-[10px] font-bold rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 uppercase tracking-wider">
+                    Decisions API: ENABLED
+                </span>
+                {% else %}
+                <span class="px-2.5 py-0.5 text-[10px] font-bold rounded-full bg-slate-200 text-slate-700 border border-slate-300 uppercase tracking-wider">
+                    Decisions API: DISABLED (Baseline)
+                </span>
+                {% endif %}
+            </div>
             <p class="text-xs text-slate-500">Chronological run ID: <span class="font-mono text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded text-[10px]">{{ run.id }}</span></p>
         </div>
         <button onclick="window.location.href='{% url 'custom_admin:evaluation-workflow' %}'"
@@ -34,6 +45,58 @@
                 <span class="text-sm text-slate-400 font-semibold">/ 1.0</span>
             </div>
         </div>
+
+        {% if comparison %}
+        <!-- A/B Decisions API Comparison Panel -->
+        <div class="bg-white border border-indigo-200 rounded-2xl p-6 shadow-sm space-y-4" id="decisions-ab-comparison-panel">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div>
+                    <span class="text-[10px] font-bold uppercase tracking-wider text-indigo-600">A/B Decisions API Comparison</span>
+                    <h3 class="text-base font-bold text-slate-800">With Decisions API vs. Without Decisions API (Baseline)</h3>
+                </div>
+                <div class="text-[11px] text-slate-500 font-mono">
+                    ON: {{ comparison.with_run.id|slice:":8" }} | OFF: {{ comparison.without_run.id|slice:":8" }}
+                </div>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <span class="block text-[10px] font-bold uppercase text-slate-400">Total Triad</span>
+                    <span class="block text-xs text-slate-600 mt-1">ON {{ comparison.with_avgs.total|floatformat:3 }} vs OFF {{ comparison.without_avgs.total|floatformat:3 }}</span>
+                    <span class="inline-block mt-1 px-2 py-0.5 text-xs font-extrabold rounded {% if comparison.deltas.total >= 0 %}bg-emerald-100 text-emerald-800{% else %}bg-rose-100 text-rose-800{% endif %}">
+                        {% if comparison.deltas.total > 0 %}+{% endif %}{{ comparison.deltas.total|floatformat:3 }}
+                    </span>
+                </div>
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <span class="block text-[10px] font-bold uppercase text-slate-400">Faithfulness</span>
+                    <span class="block text-xs text-slate-600 mt-1">ON {{ comparison.with_avgs.faithfulness|floatformat:3 }} vs OFF {{ comparison.without_avgs.faithfulness|floatformat:3 }}</span>
+                    <span class="inline-block mt-1 px-2 py-0.5 text-xs font-extrabold rounded {% if comparison.deltas.faithfulness >= 0 %}bg-emerald-100 text-emerald-800{% else %}bg-rose-100 text-rose-800{% endif %}">
+                        {% if comparison.deltas.faithfulness > 0 %}+{% endif %}{{ comparison.deltas.faithfulness|floatformat:3 }}
+                    </span>
+                </div>
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <span class="block text-[10px] font-bold uppercase text-slate-400">Answer Relevancy</span>
+                    <span class="block text-xs text-slate-600 mt-1">ON {{ comparison.with_avgs.relevancy|floatformat:3 }} vs OFF {{ comparison.without_avgs.relevancy|floatformat:3 }}</span>
+                    <span class="inline-block mt-1 px-2 py-0.5 text-xs font-extrabold rounded {% if comparison.deltas.relevancy >= 0 %}bg-emerald-100 text-emerald-800{% else %}bg-rose-100 text-rose-800{% endif %}">
+                        {% if comparison.deltas.relevancy > 0 %}+{% endif %}{{ comparison.deltas.relevancy|floatformat:3 }}
+                    </span>
+                </div>
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <span class="block text-[10px] font-bold uppercase text-slate-400">Context Recall</span>
+                    <span class="block text-xs text-slate-600 mt-1">ON {{ comparison.with_avgs.recall|floatformat:3 }} vs OFF {{ comparison.without_avgs.recall|floatformat:3 }}</span>
+                    <span class="inline-block mt-1 px-2 py-0.5 text-xs font-extrabold rounded {% if comparison.deltas.recall >= 0 %}bg-emerald-100 text-emerald-800{% else %}bg-rose-100 text-rose-800{% endif %}">
+                        {% if comparison.deltas.recall > 0 %}+{% endif %}{{ comparison.deltas.recall|floatformat:3 }}
+                    </span>
+                </div>
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <span class="block text-[10px] font-bold uppercase text-slate-400">Context Precision</span>
+                    <span class="block text-xs text-slate-600 mt-1">ON {{ comparison.with_avgs.precision|floatformat:3 }} vs OFF {{ comparison.without_avgs.precision|floatformat:3 }}</span>
+                    <span class="inline-block mt-1 px-2 py-0.5 text-xs font-extrabold rounded {% if comparison.deltas.precision >= 0 %}bg-emerald-100 text-emerald-800{% else %}bg-rose-100 text-rose-800{% endif %}">
+                        {% if comparison.deltas.precision > 0 %}+{% endif %}{{ comparison.deltas.precision|floatformat:3 }}
+                    </span>
+                </div>
+            </div>
+        </div>
+        {% endif %}
 
         <!-- The Metrics Card Grid -->
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">

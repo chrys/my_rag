@@ -420,6 +420,99 @@ paths:
                 items:
                   $ref: '#/components/schemas/DocumentList'
 
+  /projects/{id}/decisions-config/:
+    get:
+      summary: Get Project Gemini Decisions API Configuration
+      description: Retrieve toggles, thresholds, and taxonomy enums for the Gemini Decisions API on a project.
+      operationId: getProjectDecisionsConfig
+      tags:
+        - Projects
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Active Gemini Decisions API configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectDecisionConfig'
+    put:
+      summary: Replace Project Gemini Decisions API Configuration
+      operationId: replaceProjectDecisionsConfig
+      tags:
+        - Projects
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectDecisionConfig'
+      responses:
+        '200':
+          description: Updated Gemini Decisions API configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectDecisionConfig'
+    patch:
+      summary: Partially Update Project Gemini Decisions API Configuration
+      operationId: patchProjectDecisionsConfig
+      tags:
+        - Projects
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectDecisionConfig'
+      responses:
+        '200':
+          description: Updated Gemini Decisions API configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectDecisionConfig'
+    post:
+      summary: Update Project Gemini Decisions API Configuration
+      operationId: updateProjectDecisionsConfig
+      tags:
+        - Projects
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectDecisionConfig'
+      responses:
+        '200':
+          description: Updated Gemini Decisions API configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectDecisionConfig'
+
   /prompts/:
     get:
       summary: List System Prompts
@@ -1530,6 +1623,10 @@ components:
         status:
           type: string
           enum: [PENDING, RUNNING, COMPLETED, FAILED]
+        decisions_enabled:
+          type: boolean
+          default: false
+          description: Whether Gemini Decisions API was enabled during this evaluation run
         error_message:
           type: string
           nullable: true
@@ -1693,3 +1790,93 @@ components:
         detail:
           type: string
           example: "Invalid credentials provided."
+
+    ProjectDecisionConfig:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        project_id:
+          type: string
+          readOnly: true
+        is_enabled:
+          type: boolean
+          default: true
+          description: Master admin toggle enabling or disabling all Gemini Decisions API functionality for this project
+        enable_batch_metadata_tagging:
+          type: boolean
+          default: true
+        enable_chunk_quality_filter:
+          type: boolean
+          default: true
+        chunk_quality_threshold:
+          type: number
+          format: float
+          default: 2.2
+        enable_pre_retrieval_filters:
+          type: boolean
+          default: true
+        metadata_filter_confidence:
+          type: number
+          format: float
+          default: 0.6
+        enable_ambiguity_check:
+          type: boolean
+          default: true
+        ambiguity_threshold:
+          type: number
+          format: float
+          default: 1.5
+        enable_crag_gate:
+          type: boolean
+          default: true
+        crag_sufficiency_threshold:
+          type: number
+          format: float
+          default: 0.7
+        enable_crag_web_fallback:
+          type: boolean
+          default: false
+        enable_groundedness_check:
+          type: boolean
+          default: true
+        groundedness_threshold:
+          type: number
+          format: float
+          default: 0.7
+        citation_accuracy_threshold:
+          type: number
+          format: float
+          default: 2.0
+        enable_injection_shield:
+          type: boolean
+          default: true
+        injection_threshold:
+          type: number
+          format: float
+          default: 0.7
+        document_category_choices:
+          type: object
+          additionalProperties:
+            type: string
+        target_audience_choices:
+          type: object
+          additionalProperties:
+            type: string
+        sensitivity_level_choices:
+          type: object
+          additionalProperties:
+            type: string
+        applicable_jurisdiction_choices:
+          type: object
+          additionalProperties:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true

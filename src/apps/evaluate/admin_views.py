@@ -30,6 +30,7 @@ from src.apps.evaluate.eval_services import (
     parse_benchmark_csv,
     run_local_llm_benchmark_pipeline,
     get_local_llm_progress,
+    is_decisions_enabled_for_project,
 )
 
 
@@ -341,7 +342,8 @@ class CreateManualEvaluationRunView(AdminViewMixin, View):
         with transaction.atomic():
             run = ManualEvaluationRun.objects.create(
                 project=project,
-                source_type=source_type
+                source_type=source_type,
+                decisions_enabled=is_decisions_enabled_for_project(project),
             )
             for q in questions:
                 ManualEvaluationItem.objects.create(
@@ -488,6 +490,7 @@ class RunLocalLLMBenchmarkView(AdminViewMixin, View):
             models_evaluated=selected_models,
             dataset_name=csv_file.name,
             total_questions=len(dataset),
+            decisions_enabled=is_decisions_enabled_for_project(project),
             status="RUNNING"
         )
 

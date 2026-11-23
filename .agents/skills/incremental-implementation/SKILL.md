@@ -7,71 +7,68 @@ description: Delivers changes incrementally. Use when implementing any feature o
 
 ## Overview
 
-Build in thin vertical slices — implement one piece, test it, verify it, then expand. Avoid implementing an entire feature in one pass. Each increment should leave the system in a working, testable state. This is the execution discipline that makes large features manageable.
+Build in thin vertical slices — implement one piece, test it with `pytest`, verify Django checks pass, then expand. Avoid implementing an entire feature in one pass. Each increment should leave the system in a working, testable state.
 
 ## When to Use
 
-- Implementing any multi-file change
-- Building a new feature from a task breakdown
-- Refactoring existing code
-- Any time you're tempted to write more than ~100 lines before testing
+- Implementing any multi-file change across `src/apps/`, `src/`, `templates/`, or `Testing/`
+- Building a new feature from a `Design/<Month-YY>/<Sprint>/todo.md` breakdown
+- Refactoring existing views or services
+- Any time you're tempted to write more than ~100 lines before running `pytest`
 
 **When NOT to use:** Single-file, single-function changes where the scope is already minimal.
 
 ## The Increment Cycle
 
 ```
-┌──────────────────────────────────────┐
-│                                      │
-│   Implement ──→ Test ──→ Verify ──┐  │
-│       ▲                           │  │
-│       └───── Commit ◄─────────────┘  │
-│              │                       │
-│              ▼                       │
-│          Next slice                  │
-│                                      │
-└──────────────────────────────────────┘
+┌──────────────────────────────────────────┐
+│                                          │
+│   Implement ──→ Test (pytest) ──→ Verify │
+│       ▲                              │   │
+│       └────── Update todo.md ◄───────┘   │
+│                  │                       │
+│                  ▼                       │
+│              Next slice                  │
+│                                          │
+└──────────────────────────────────────────┘
 ```
 
 For each slice:
 
 1. **Implement** the smallest complete piece of functionality
-2. **Test** — run the test suite (or write a test if none exists)
-3. **Verify** — confirm the slice works as expected (tests pass, build succeeds, manual check)
-4. **Commit** -- save your progress with a descriptive message (see `git-workflow-and-versioning` for atomic commit guidance)
+2. **Test** — write/run unit tests in `Testing/unit/<domain>/`
+3. **Verify** — confirm `pytest`, `manage.py check -v 0`, and `makemigrations --check --dry-run -v 0` pass
+4. **Record progress** — mark the task complete in the active `Design/<Month-YY>/<Sprint>/todo.md` (leave git commits/pushes to the user, per `AGENTS.md`)
 5. **Move to the next slice** — carry forward, don't restart
 
 ## Slicing Strategies
 
 ### Vertical Slices (Preferred)
 
-Build one complete path through the stack:
+Build one complete path through the Django stack:
 
 ```
-Slice 1: Create a task (DB + API + basic UI)
-    → Tests pass, user can create a task via the UI
+Slice 1: Create project record (Model + Service + View + Testing/unit/projects/ test)
+    → Tests pass, project creation works end-to-end
 
-Slice 2: List tasks (query + API + UI)
-    → Tests pass, user can see their tasks
+Slice 2: List & scope projects (Query scoping + HTMX partial + test)
+    → Tests pass, tenant-isolated project list renders
 
-Slice 3: Edit a task (update + API + UI)
-    → Tests pass, user can modify tasks
-
-Slice 4: Delete a task (delete + API + UI + confirmation)
-    → Tests pass, full CRUD complete
+Slice 3: DRF API endpoint & OpenAPI sync (Serializer + ViewSet + Documentation/API/*.yaml + test)
+    → Tests pass, API and Swagger stay in sync
 ```
 
 Each slice delivers working end-to-end functionality.
 
 ### Contract-First Slicing
 
-When backend and frontend need to develop in parallel:
+When API endpoints and UI/clients evolve in parallel:
 
 ```
-Slice 0: Define the API contract (types, interfaces, OpenAPI spec)
-Slice 1a: Implement backend against the contract + API tests
-Slice 1b: Implement frontend against mock data matching the contract
-Slice 2: Integrate and test end-to-end
+Slice 0: Define the API contract (DRF serializer fields + Documentation/API/external_swagger.yaml & swgger.yaml)
+Slice 1a: Implement backend ViewSet and permissions against the contract + Testing/unit/api/ tests
+Slice 1b: Implement HTMX dashboard partial or vanilla JS caller in templates/ / static/js/
+Slice 2: Integrate and verify end-to-end
 ```
 
 ### Risk-First Slicing
@@ -79,9 +76,9 @@ Slice 2: Integrate and test end-to-end
 Tackle the riskiest or most uncertain piece first:
 
 ```
-Slice 1: Prove the WebSocket connection works (highest risk)
-Slice 2: Build real-time task updates on the proven connection
-Slice 3: Add offline support and reconnection
+Slice 1: Prove remote PGVectorStore connection & schema check (db_utils.py / services.py)
+Slice 2: Build document chunking & vector ingestion pipeline
+Slice 3: Add dashboard UI modal and progress feedback
 ```
 
 If Slice 1 fails, you discover it before investing in Slices 2 and 3.
@@ -95,22 +92,22 @@ Before writing any code, ask: "What is the simplest thing that could work?"
 After writing code, review it against these checks:
 - Can this be done in fewer lines?
 - Are these abstractions earning their complexity?
-- Would a staff engineer look at this and say "why didn't you just..."?
+- Would a staff Python/Django engineer say "why didn't you just..."?
 - Am I building for hypothetical future requirements, or the current task?
 
 ```
 SIMPLICITY CHECK:
 ✗ Generic EventBus with middleware pipeline for one notification
-✓ Simple function call
+✓ Simple service function call in src/apps/<app>/services.py
 
-✗ Abstract factory pattern for two similar components
-✓ Two straightforward components with shared utilities
+✗ Abstract factory hierarchy for two similar serializers
+✓ Explicit DRF serializers reusing a small shared validation helper
 
-✗ Config-driven form builder for three forms
-✓ Three form components
+✗ Custom JS framework wrapper for one modal refresh
+✓ Standard HTMX hx-get / hx-post partial swap in templates/dashboard/partials/
 ```
 
-Three similar lines of code is better than a premature abstraction. Implement the naive, obviously-correct version first. Optimize only after correctness is proven with tests.
+Three similar lines of Python is better than a premature abstraction. Implement the naive, obviously-correct version first. Optimize only after correctness is proven with tests.
 
 ### Rule 0.5: Scope Discipline
 
@@ -127,71 +124,76 @@ If you notice something worth improving outside your task scope, note it — don
 
 ```
 NOTICED BUT NOT TOUCHING:
-- src/utils/format.ts has an unused import (unrelated to this task)
-- The auth middleware could use better error messages (separate task)
-→ Want me to create tasks for these?
+- src/apps/documents/services.py has an unused import (unrelated to this task)
+- src/apps/projects/views.py could extract a shared error partial helper (separate task)
+→ Want me to add tasks for these?
 ```
 
 ### Rule 1: One Thing at a Time
 
 Each increment changes one logical thing. Don't mix concerns:
 
-**Bad:** One commit that adds a new component, refactors an existing one, and updates the build config.
+**Bad:** One pass that adds a new telemetry view, refactors `chat/views.py`, and rewrites `settings/base.py`.
 
-**Good:** Three separate commits — one for each change.
+**Good:** Separate increments — one focused slice at a time, verified before moving on.
 
-### Rule 2: Keep It Compilable
+### Rule 2: Keep It Runnable
 
-After each increment, the project must build and existing tests must pass. Don't leave the codebase in a broken state between slices.
+After each increment, `.venv/bin/python manage.py check -v 0` and existing `pytest` suites must pass. Don't leave migrations broken or imports crashing between slices.
 
 ### Rule 3: Feature Flags for Incomplete Features
 
-If a feature isn't ready for users but you need to merge increments:
+If a feature isn't ready for users yet, gate it safely behind a setting or boolean flag:
 
-```typescript
-// Feature flag for work-in-progress
-const ENABLE_TASK_SHARING = process.env.FEATURE_TASK_SHARING === 'true';
+```python
+import os
+from django.conf import settings
 
-if (ENABLE_TASK_SHARING) {
-  // New sharing UI
-}
+
+def is_feature_enabled() -> bool:
+    """Return whether the work-in-progress feature is enabled."""
+    return bool(getattr(settings, "ENABLE_EXPERIMENTAL_HYDE", os.getenv("ENABLE_EXPERIMENTAL_HYDE") == "true"))
 ```
 
-This lets you merge small increments to the main branch without exposing incomplete work.
+This keeps partial increments safe without exposing incomplete workflows.
 
 ### Rule 4: Safe Defaults
 
-New code should default to safe, conservative behavior:
+New Python functions and model fields should default to safe, conservative behavior:
 
-```typescript
-// Safe: disabled by default, opt-in
-export function createTask(data: TaskInput, options?: { notify?: boolean }) {
-  const shouldNotify = options?.notify ?? false;
-  // ...
-}
+```python
+def query_project_documents(
+    project: Project,
+    query: str,
+    use_hyde: bool = False,
+    limit: int = 10,
+) -> list[dict]:
+    """Retrieve matching chunks with bounded results and opt-in HyDE."""
+    ...
 ```
 
 ### Rule 5: Rollback-Friendly
 
-Each increment should be independently revertable:
+Each increment should be independently reversible:
 
-- Additive changes (new files, new functions) are easy to revert
-- Modifications to existing code should be minimal and focused
-- Database migrations should have corresponding rollback migrations
-- Avoid deleting something in one commit and replacing it in the same commit — separate them
+- Additive changes (new service functions, new templates, new test files) are easy to revert
+- Modifications to existing views/models should be minimal and focused
+- Django migrations must be clean, reversible, and verified with `makemigrations --check --dry-run`
+- Avoid deleting legacy fallback paths (e.g., `src/local_project_storage.py`, `src/prompt_storage.py`) in the same step as unrelated feature work
 
 ## Working with Agents
 
 When directing an agent to implement incrementally:
 
 ```
-"Let's implement Task 3 from the plan.
+"Let's implement Task 3 from Design/Nov-26/todo.md.
 
-Start with just the database schema change and the API endpoint.
-Don't touch the UI yet — we'll do that in the next increment.
+Start with just the model/service change in src/apps/<domain>/ and its unit test in Testing/unit/<domain>/.
+Don't touch templates/ yet — we'll do that in the next increment.
 
-After implementing, run `npm test` and `npm run build` to verify
-nothing is broken."
+After implementing, run:
+DJANGO_ENV=testing .venv/bin/pytest Testing/unit/<domain>/ -q --tb=short
+and .venv/bin/python manage.py check -v 0"
 ```
 
 Be explicit about what's in scope and what's NOT in scope for each increment.
@@ -201,49 +203,41 @@ Be explicit about what's in scope and what's NOT in scope for each increment.
 After each increment, verify:
 
 - [ ] The change does one thing and does it completely
-- [ ] All existing tests still pass (`npm test`)
-- [ ] The build succeeds (`npm run build`)
-- [ ] Type checking passes (`npx tsc --noEmit`)
-- [ ] Linting passes (`npm run lint`)
-- [ ] The new functionality works as expected
-- [ ] The change is committed with a descriptive message
+- [ ] Targeted and existing tests pass: `DJANGO_ENV=testing .venv/bin/pytest Testing/unit/<domain>/ -q --tb=short`
+- [ ] Regression tests pass: `DJANGO_ENV=testing .venv/bin/pytest Testing/regression -q --tb=short`
+- [ ] Django check passes: `.venv/bin/python manage.py check -v 0`
+- [ ] No missing migrations: `.venv/bin/python manage.py makemigrations --check --dry-run -v 0`
+- [ ] OpenAPI specs in `Documentation/API/` are updated if any API routes or schemas changed
+- [ ] The new functionality works as expected and `todo.md` checkbox is updated
 
-**Note:** Run each verification command after a change that could affect it. After a successful run, don't repeat the same command unless the code has changed since — re-running on unchanged code adds no information.
+**Note:** Run each verification command after a change that could affect it. After a successful run, don't repeat the same command unless the code has changed since.
 
 ## Common Rationalizations
 
 | Rationalization | Reality |
 |---|---|
 | "I'll test it all at the end" | Bugs compound. A bug in Slice 1 makes Slices 2-5 wrong. Test each slice. |
-| "It's faster to do it all at once" | It *feels* faster until something breaks and you can't find which of 500 changed lines caused it. |
-| "These changes are too small to commit separately" | Small commits are free. Large commits hide bugs and make rollbacks painful. |
-| "I'll add the feature flag later" | If the feature isn't complete, it shouldn't be user-visible. Add the flag now. |
+| "It's faster to do it all at once" | It *feels* faster until something breaks across 500 changed lines. |
 | "This refactor is small enough to include" | Refactors mixed with features make both harder to review and debug. Separate them. |
-| "Let me run the build command again just to be sure" | After a successful run, repeating the same command adds nothing unless the code has changed since. Run it again after subsequent edits, not as reassurance. |
+| "Let me run pytest again just to be sure" | After a clean run, repeating the same command adds nothing unless code changed since. |
 
 ## Red Flags
 
-- More than 100 lines of code written without running tests
-- Multiple unrelated changes in a single increment
+- More than 100 lines of Python written without running `pytest`
+- Multiple unrelated changes across several `src/apps/` domains in a single increment
 - "Let me just quickly add this too" scope expansion
-- Skipping the test/verify step to move faster
-- Build or tests broken between increments
-- Large uncommitted changes accumulating
+- Skipping `pytest` or `manage.py check` to move faster
+- Broken migrations or failing checks between increments
 - Building abstractions before the third use case demands it
 - Touching files outside the task scope "while I'm here"
-- Creating new utility files for one-time operations
-- Running the same build/test command twice in a row without any intervening code change
+- Running the same check/test command twice in a row without any intervening code change
 
 ## Verification
 
 After completing all increments for a task:
 
-- [ ] Each increment was individually tested and committed
-- [ ] The full test suite passes
-- [ ] The build is clean
-- [ ] The feature works end-to-end as specified
-- [ ] No uncommitted changes remain
-
-## See Also
-
-Per-increment verification is the local check. Before declaring a task done, apply the project-wide Definition of Done as the final gate, the standing bar every increment clears regardless of the task. See `references/definition-of-done.md`.
+- [ ] Each increment was individually tested with `pytest`
+- [ ] Full unit and regression suites pass: `DJANGO_ENV=testing .venv/bin/pytest Testing/unit Testing/regression -q --tb=short`
+- [ ] `.venv/bin/python manage.py check -v 0` and `.venv/bin/python manage.py makemigrations --check --dry-run -v 0` pass
+- [ ] The feature works end-to-end as specified in `Design/<Month-YY>/<Sprint>/`
+- [ ] Active `todo.md` checkboxes reflect completed work

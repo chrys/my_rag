@@ -7,17 +7,17 @@ description: Conducts multi-axis code review. Use before merging any change. Use
 
 ## Overview
 
-Multi-dimensional code review with quality gates. Every change gets reviewed before merge — no exceptions. Review covers five axes: correctness, readability, architecture, security, and performance.
+Multi-dimensional code review with quality gates. Every change gets reviewed before completion — no exceptions. Review covers five axes: correctness, readability, architecture, security, and performance.
 
-**The approval standard:** Approve a change when it definitely improves overall code health, even if it isn't perfect. Perfect code doesn't exist — the goal is continuous improvement. Don't block a change because it isn't exactly how you would have written it. If it improves the codebase and follows the project's conventions, approve it.
+**The approval standard:** Approve a change when it improves overall code health, even if it isn't perfect. Don't block a change purely because it isn't written identically to your own style — verify correctness, conventions from `AGENTS.md`, and test coverage.
 
 ## When to Use
 
-- Before merging any PR or change
-- After completing a feature implementation
-- When another agent or model produced code you need to evaluate
-- When refactoring existing code
-- After any bug fix (review both the fix and the regression test)
+- Before finalizing any feature or task
+- After completing a `Design/<Month-YY>/<Sprint>/todo.md` implementation
+- When another agent or human produced code you need to evaluate
+- When refactoring existing code in `src/apps/` or `src/`
+- After any bug fix (review both the fix and the regression test in `Testing/regression/`)
 
 ## The Five-Axis Review
 
@@ -27,82 +27,76 @@ Every review evaluates code across these dimensions:
 
 Does the code do what it claims to do?
 
-- Does it match the spec or task requirements?
-- Are edge cases handled (null, empty, boundary values)?
-- Are error paths handled (not just the happy path)?
-- Does it pass all tests? Are the tests actually testing the right things?
-- Are there off-by-one errors, race conditions, or state inconsistencies?
+- Does it match the spec in `Design/` or task acceptance criteria?
+- Are edge cases handled (`None`, empty strings/lists, zero-byte files, SQLite vs PostgreSQL)?
+- Are error paths handled with proper HTTP status codes or HTMX error partials?
+- Do `Testing/unit/` and `Testing/regression/` pass under `DJANGO_ENV=testing`?
+- Are `Project.project_id` vs `Project.external_store_id` boundaries respected?
 
 ### 2. Readability & Simplicity
 
-Can another engineer (or agent) understand this code without the author explaining it?
+Can another Python/Django engineer (or agent) understand this code without the author explaining it?
 
-- Are names descriptive and consistent with project conventions? (No `temp`, `data`, `result` without context)
-- Is the control flow straightforward (avoid nested ternaries, deep callbacks)?
-- Is the code organized logically (related code grouped, clear module boundaries)?
-- Are there any "clever" tricks that should be simplified?
-- **Could this be done in fewer lines?** (1000 lines where 100 suffice is a failure)
+- Are names descriptive and PEP 8 compliant? (Avoid vague `temp`, `data`, `result` without context)
+- Are double quotes, f-strings, type hints, and docstrings used per `AGENTS.md`?
+- Is control flow shallow with early returns (avoiding deep nested `if/else` blocks)?
+- **Could this be done in fewer lines?**
 - **Are abstractions earning their complexity?** (Don't generalize until the third use case)
-- Would comments help clarify non-obvious intent? (But don't comment obvious code.)
-- Are there dead code artifacts: no-op variables (`_unused`), backwards-compat shims, or `// removed` comments?
-- **Is a new conditional bolted onto an unrelated flow?** That's a design smell, not a nit — push the logic into its own helper, state, or policy instead of tangling an existing path.
-- **Do repeated conditionals on the same shape appear?** They signal a missing model or dispatcher. A "temporary" branch is usually permanent debt.
+- Would comments help clarify non-obvious intent? (Comment the why, not the what.)
+- Are there dead code artifacts: unused imports, `_unused` variables, or `# removed` comments?
+- **Is a new conditional bolted onto an unrelated flow?** Push logic into its own helper or service method instead of tangling an existing view.
+- **Do repeated conditionals on the same shape appear?** Use a mapping, table, or shared helper.
 
 ### 3. Architecture
 
-Does the change fit the system's design?
+Does the change fit the `my_rag` system's design?
 
-- Does it follow existing patterns or introduce a new one? If new, is it justified?
-- Does it maintain clean module boundaries?
-- Is there code duplication that should be shared?
-- Are dependencies flowing in the right direction (no circular dependencies)?
-- Is the abstraction level appropriate (not over-engineered, not too coupled)?
-- **Does this refactor reduce complexity or just relocate it?** Count the concepts a reader must hold to follow the change. If a "cleaner" version leaves that count unchanged, it isn't cleaner — prefer the restructuring that makes whole branches, modes, or layers disappear over one that re-centralizes the same logic. Prefer deleting an abstraction to polishing it.
-- **Is feature-specific logic leaking into a shared or general-purpose module?** Keep logic in its owning layer, reuse the existing canonical helper instead of a near-duplicate, and don't normalize architectural drift.
-- **Are type boundaries explicit?** Question gratuitous `any`/`unknown`/optional/casts and silent fallbacks that paper over an unclear invariant — making the boundary explicit often makes the surrounding control flow simpler.
+- Are views (`views.py`, `api_views.py`) thin and business logic placed in `services.py`?
+- Are optional heavy dependencies wrapped with `LazyModuleProxy` (`src/optional_dependencies.py`)?
+- Does it preserve legacy fallbacks (`src/local_project_storage.py`, `src/prompt_storage.py`) where required?
+- Are dependencies flowing cleanly without circular imports across `src/apps/`?
+- **Does this refactor reduce complexity or just relocate it?** Prefer restructurings where whole branches disappear.
+- **Is feature-specific logic leaking into a shared module?** Keep domain logic in its owning app under `src/apps/<domain>/`.
+- **Are type boundaries explicit?** Avoid silent `except Exception: pass` or gratuitous `Any` fallbacks that hide broken invariants.
+- **Is OpenAPI documentation synced?** Any API change must update `Documentation/API/external_swagger.yaml` and `Documentation/API/swgger.yaml`.
 
 ### 4. Security
 
-For detailed security guidance, see `security-and-hardening`. Does the change introduce vulnerabilities?
+Does the change introduce vulnerabilities?
 
-- Is user input validated and sanitized?
-- Are secrets kept out of code, logs, and version control?
-- Is authentication/authorization checked where needed?
-- Are SQL queries parameterized (no string concatenation)?
-- Are outputs encoded to prevent XSS?
-- Are dependencies from trusted sources with no known vulnerabilities?
-- Is data from external sources (APIs, logs, user content, config files) treated as untrusted?
-- Are external data flows validated at system boundaries before use in logic or rendering?
+- Is user input validated (DRF serializers, form/hygiene checks, `sanitize_url`, `get_safe_table_name`)?
+- Are secrets kept out of code, logs, and version control (use `.env` and `git_ignore/`)?
+- Are `@login_required`, `_user_can_access_project`, RBAC permissions (`src/apps/api/permissions.py`), and project-scoped `APIKey` checks enforced?
+- Are database queries using Django ORM (or parameterized `psycopg2` queries — never f-string SQL)?
+- Are outputs safe against XSS (Django template auto-escaping; never mark untrusted strings with `mark_safe`) and CSRF (`{% csrf_token %}`)?
+- Is data from external sources (LLM outputs, crawled HTML, Obsidian files, logs) treated as untrusted?
 
 ### 5. Performance
 
-For detailed profiling and optimization, see `performance-optimization`. Does the change introduce performance problems?
+Does the change introduce performance problems?
 
-- Any N+1 query patterns?
-- Any unbounded loops or unconstrained data fetching?
-- Any synchronous operations that should be async?
-- Any unnecessary re-renders in UI components?
-- Any missing pagination on list endpoints?
-- Any large objects created in hot paths?
+- Any N+1 ORM query patterns missing `select_related` or `prefetch_related`?
+- Any unbounded loops or `.all()` fetches without `.order_by()` / slicing / pagination?
+- Any synchronous network/LLM/sync calls inside HTTP request handlers that should run in background threads?
+- Any excessive HTMX polling or heavy client DOM updates in `templates/` / `static/js/`?
+- Any oversized payloads persisted without truncation (e.g., `RAGTraceLog` 100 KB limit)?
 
 ## Structural Remedies
 
-When you flag a structural problem, propose the move — not just the problem. A review that only says "this is complex" leaves the author guessing. Reach for a named restructuring:
+When you flag a structural problem, propose the move — not just the problem:
 
-- **Replace a chain of conditionals** with a typed model or an explicit dispatcher.
-- **Collapse duplicate branches** into a single clearer flow.
-- **Separate orchestration from business logic** so each reads on its own.
-- **Move feature-specific logic** out of a shared module into the package that owns the concept.
-- **Reuse the canonical helper** instead of a bespoke near-duplicate.
-- **Make a type boundary explicit** so downstream branching disappears.
-- **Delete a pass-through wrapper** that adds indirection without clarifying the API.
-- **Extract a helper, or split a large file** into focused modules.
-
-Prefer the remedy that removes moving pieces over one that spreads the same complexity around.
+- **Replace a chain of conditionals** with a dict dispatch or helper function.
+- **Collapse duplicate branches** into a single parameterized flow.
+- **Separate orchestration from business logic** by moving logic from `views.py` to `services.py`.
+- **Move feature-specific logic** out of `src/` shared modules into the owning `src/apps/<domain>/`.
+- **Reuse existing canonical helpers** (e.g., `get_safe_table_name`, `compose_rag_prompts`, `normalize_model_id`).
+- **Make boundaries explicit** so downstream `None`/type branching disappears.
+- **Delete pass-through wrappers** that add indirection without clarifying the interface.
+- **Split oversized files** into focused modules when a file grows unwieldy (~1,000+ lines).
 
 ## Change Sizing
 
-Small, focused changes are easier to review, faster to merge, and safer to deploy. Target these sizes:
+Small, focused changes are easier to review and safer to deploy:
 
 ```
 ~100 lines changed   → Good. Reviewable in one sitting.
@@ -110,68 +104,48 @@ Small, focused changes are easier to review, faster to merge, and safer to deplo
 ~1000 lines changed  → Too large. Split it.
 ```
 
-**Watch file size, not just diff size.** A small diff can still push a file past a healthy boundary — around 1000 *total* lines in a single file (distinct from the ~1000 *changed*-lines threshold above) is a common inspection signal, not a hard cap. When a change materially grows an already-large file, ask whether to extract helpers, subcomponents, or modules *first*, before piling more on. Decompose, then add.
+**Watch file size, not just diff size.** When a change materially grows an already-large file (such as `src/apps/projects/views.py` or `src/apps/evaluate/eval_services.py`), decompose or extract helpers first rather than piling more branches on.
 
-**What counts as "one change":** A single self-contained modification that addresses one thing, includes related tests, and keeps the system functional after submission. One part of a feature — not the whole feature.
-
-**Splitting strategies when a change is too large:**
-
-| Strategy | How | When |
-|----------|-----|------|
-| **Stack** | Submit a small change, start the next one based on it | Sequential dependencies |
-| **By file group** | Separate changes for groups needing different reviewers | Cross-cutting concerns |
-| **Horizontal** | Create shared code/stubs first, then consumers | Layered architecture |
-| **Vertical** | Break into smaller full-stack slices of the feature | Feature work |
-
-**When large changes are acceptable:** Complete file deletions and automated refactoring where the reviewer only needs to verify intent, not every line.
-
-**Separate refactoring from feature work.** A change that refactors existing code and adds new behavior is two changes — submit them separately. Small cleanups (variable renaming) can be included at reviewer discretion.
+**Separate refactoring from feature work.** A change that refactors existing code and adds new behavior should be landed in separate increments.
 
 ## Change Descriptions
 
-Every change needs a description that stands alone in version control history.
+Every change summary should be clear and standalone:
 
-**First line:** Short, imperative, standalone. "Delete the FizzBuzz RPC" not "Deleting the FizzBuzz RPC." Must be informative enough that someone searching history can understand the change without reading the diff.
+**First line:** Short, imperative summary (e.g., "Scope APIKey queries to active project").
 
-**Body:** What is changing and why. Include context, decisions, and reasoning not visible in the code itself. Link to bug numbers, benchmark results, or design docs where relevant. Acknowledge approach shortcomings when they exist.
-
-**Anti-patterns:** "Fix bug," "Fix build," "Add patch," "Moving code from A to B," "Phase 1," "Add convenience functions."
+**Body:** What changed and why, linked to the sprint spec or task in `Design/<Month-YY>/<Sprint>/`, plus verification commands executed.
 
 ## Review Process
 
 ### Step 1: Understand the Context
 
-Before looking at code, understand the intent:
-
+Before reading diffs:
 ```
 - What is this change trying to accomplish?
-- What spec or task does it implement?
-- What is the expected behavior change?
+- What spec or task in Design/<Month-YY>/<Sprint>/ does it implement?
+- Which src/apps/<domain>/AGENTS.md invariants apply?
 ```
 
 ### Step 2: Review the Tests First
 
 Tests reveal intent and coverage:
-
 ```
-- Do tests exist for the change?
-- Do they test behavior (not implementation details)?
+- Do tests exist in Testing/unit/<domain>/ or Testing/regression/?
+- Do they verify behavior (HTTP status, DB state, returned payload) rather than internals?
+- Are external providers mocked cleanly so tests run offline under DJANGO_ENV=testing?
 - Are edge cases covered?
-- Do tests have descriptive names?
-- Would the tests catch a regression if the code changed?
 ```
 
 ### Step 3: Review the Implementation
 
-Walk through the code with the five axes in mind:
-
+Walk through each changed file with the five axes in mind:
 ```
-For each file changed:
-1. Correctness: Does this code do what the test says it should?
-2. Readability: Can I understand this without help?
-3. Architecture: Does this fit the system?
-4. Security: Any vulnerabilities?
-5. Performance: Any bottlenecks?
+1. Correctness: Does this code satisfy the tests and spec?
+2. Readability: Is it idiomatic Python/Django?
+3. Architecture: Does it respect service boundaries and OpenAPI sync?
+4. Security: Are tenant scoping, auth, CSRF, and input validation intact?
+5. Performance: Any N+1 queries or blocking operations?
 ```
 
 ### Step 4: Categorize Findings
@@ -180,217 +154,121 @@ Label every comment with its severity so the author knows what's required vs opt
 
 | Prefix | Meaning | Author Action |
 |--------|---------|---------------|
-| *(no prefix)* | Required change | Must address before merge |
-| **Critical:** | Blocks merge | Security vulnerability, data loss, broken functionality |
-| **Nit:** | Minor, optional | Author may ignore — formatting, style preferences |
+| *(no prefix)* | Required change | Must address before completion |
+| **Critical:** | Blocks completion | Security vulnerability, tenant leak, data loss, broken functionality |
+| **Nit:** | Minor, optional | Formatting or naming preference |
 | **Optional:** / **Consider:** | Suggestion | Worth considering but not required |
-| **FYI** | Informational only | No action needed — context for future reference |
+| **FYI** | Informational only | No action needed |
 
-This prevents authors from treating all feedback as mandatory and wasting time on optional suggestions.
-
-**Lead with what matters.** Order findings by leverage: correctness and security first, then structural regressions and missed simplifications, then everything else. Don't bury a real issue under cosmetic nits — a few high-conviction comments beat a long list. If you have one structural problem and ten nits, the structural problem *is* the review.
+Lead with what matters: correctness, security, and structural regressions first.
 
 ### Step 5: Verify the Verification
 
-Check the author's verification story:
-
+Check the verification story:
 ```
-- What tests were run?
-- Did the build pass?
-- Was the change tested manually?
-- Are there screenshots for UI changes?
-- Is there a before/after comparison?
-```
-
-## Multi-Model Review Pattern
-
-Use different models for different review perspectives:
-
-```
-Model A writes the code
-    │
-    ▼
-Model B reviews for correctness and architecture
-    │
-    ▼
-Model A addresses the feedback
-    │
-    ▼
-Human makes the final call
-```
-
-This catches issues that a single model might miss — different models have different blind spots.
-
-**Example prompt for a review agent:**
-```
-Review this code change for correctness, security, and adherence to
-our project conventions. The spec says [X]. The change should [Y].
-Flag any issues as Critical, Required, Optional, or Nit.
+- Were unit and regression tests run with DJANGO_ENV=testing .venv/bin/pytest?
+- Did .venv/bin/python manage.py check -v 0 pass?
+- Did .venv/bin/python manage.py makemigrations --check --dry-run -v 0 pass?
+- Were HTMX/UI changes verified in the browser if applicable?
 ```
 
 ## Dead Code Hygiene
 
 After any refactoring or implementation change, check for orphaned code:
 
-1. Identify code that is now unreachable or unused
-2. List it explicitly
-3. **Ask before deleting:** "Should I remove these now-unused elements: [list]?"
-
-Don't leave dead code lying around — it confuses future readers and agents. But don't silently delete things you're not sure about. When in doubt, ask.
+1. Identify Python functions, views, URLs, or templates that are now unreachable
+2. List them explicitly
+3. **Ask before deleting:** "Should I remove these now-unused elements?"
 
 ```
 DEAD CODE IDENTIFIED:
-- formatLegacyDate() in src/utils/date.ts — replaced by formatDate()
-- OldTaskCard component in src/components/ — replaced by TaskCard
-- LEGACY_API_URL constant in src/config.ts — no remaining references
+- _legacy_helper() in src/apps/projects/views.py — replaced by db_utils.test_postgres_connection()
+- templates/partials/unused_modal.html — no remaining render() or {% include %} references
 → Safe to remove these?
 ```
-
-## Review Speed
-
-Slow reviews block entire teams. The cost of context-switching to review is less than the waiting cost imposed on others.
-
-- **Respond within one business day** — this is the maximum, not the target
-- **Ideal cadence:** Respond shortly after a review request arrives, unless deep in focused coding. A typical change should complete multiple review rounds in a single day
-- **Prioritize fast individual responses** over quick final approval. Quick feedback reduces frustration even if multiple rounds are needed
-- **Large changes:** Ask the author to split them rather than reviewing one massive changeset
-
-## Handling Disagreements
-
-When resolving review disputes, apply this hierarchy:
-
-1. **Technical facts and data** override opinions and preferences
-2. **Style guides** are the absolute authority on style matters
-3. **Software design** must be evaluated on engineering principles, not personal preference
-4. **Codebase consistency** is acceptable if it doesn't degrade overall health
-
-**Don't accept "I'll clean it up later."** Experience shows deferred cleanup rarely happens. Require cleanup before submission unless it's a genuine emergency. If surrounding issues can't be addressed in this change, require filing a bug with self-assignment.
 
 ## Honesty in Review
 
 When reviewing code — whether written by you, another agent, or a human:
 
-- **Don't rubber-stamp.** "LGTM" without evidence of review helps no one.
-- **Don't soften real issues.** "This might be a minor concern" when it's a bug that will hit production is dishonest.
-- **Quantify problems when possible.** "This N+1 query will add ~50ms per item in the list" is better than "this could be slow."
-- **Push back on approaches with clear problems.** Sycophancy is a failure mode in reviews. If the implementation has issues, say so directly and propose alternatives.
-- **Accept override gracefully.** If the author has full context and disagrees, defer to their judgment. Comment on code, not people — reframe personal critiques to focus on the code itself.
+- **Don't rubber-stamp.** Never claim "LGTM" without inspecting the diff and running checks.
+- **Don't soften real issues.** Call out tenant leaks, N+1 queries, or missing Swagger updates directly.
+- **Quantify problems when possible.** Note concrete impacts (e.g., "Loops `Document.objects.filter` per project, adding N queries").
+- **Focus on code, not people.** Propose concrete structural improvements.
 
 ## Dependency Discipline
 
-Part of code review is dependency review:
+Before adding or upgrading any Python package in `requirements/`:
 
-**Before adding any dependency:**
-1. Does the existing stack solve this? (Often it does.)
-2. How large is the dependency? (Check bundle impact.)
-3. Is it actively maintained? (Check last commit, open issues.)
-4. Does it have known vulnerabilities? (`npm audit`)
-5. What's the license? (Must be compatible with the project.)
-
-**Rule:** Prefer standard library and existing utilities over new dependencies. Every dependency is a liability.
-
-**Upgrading an existing dependency** is a code change like any other, and the riskiest upgrades are the ones merged in bulk with a message like "bump deps." Review them with the same discipline:
-
-1. **Read the changelog, not just the version number.** Semver is a promise the maintainer may not have kept — a "patch" can carry a behavioral change. For a major bump, read the migration notes and find what breaks.
-2. **One dependency per change.** Upgrade and merge them individually (or in small related groups). When a bulk bump breaks the build, you've lost which package did it; a single-package change makes the cause obvious and the revert clean.
-3. **Let the tests decide.** The upgrade is verified by a green suite before *and* after, not by "it installed." If coverage around the dependency's behavior is thin, that gap is the real finding — add a test first.
-4. **Mind the transitive graph.** Most installed packages are ones nobody chose directly. Review the lockfile diff, not just `package.json`; a single direct bump can pull in dozens of indirect changes.
-5. **Keep the lockfile honest.** Commit it, review its diff, and never hand-edit it. The lockfile is the thing that actually pins what ships.
-
-For triaging `npm audit` findings and supply-chain risk (typosquatting, compromised maintainers), follow the `security-and-hardening` skill — this section covers the upgrade *workflow*, that one covers the security verdict.
+1. Does the Python standard library or installed Django/LlamaIndex/LiteLLM stack already solve this?
+2. How does it affect `requirements/requirements.txt` vs optional `requirements/requirements-ai.txt`? (Production deploys keep `requirements.txt` lean; wrap optional imports with `LazyModuleProxy`.)
+3. Is it compatible with `requirements/constraints.txt` and Python 3.10+ / Protobuf rules?
+4. Does it introduce known vulnerabilities (check package advisories and changelogs)?
+5. **One dependency change at a time:** Verify the full `pytest` suite passes before and after upgrading a package.
 
 ## The Review Checklist
 
 ```markdown
-## Review: [PR/Change title]
+## Review: [Change Title]
 
 ### Context
-- [ ] I understand what this change does and why
+- [ ] Change scope matches the spec / Design/<Month-YY>/<Sprint>/todo.md
 
 ### Correctness
-- [ ] Change matches spec/task requirements
-- [ ] Edge cases handled
-- [ ] Error paths handled
-- [ ] Tests cover the change adequately
+- [ ] Edge cases and error paths handled
+- [ ] Unit tests in Testing/unit/ (and regression tests in Testing/regression/ for bug fixes)
 
 ### Readability
-- [ ] Names are clear and consistent
-- [ ] Logic is straightforward
-- [ ] No unnecessary complexity
+- [ ] PEP 8, double quotes, f-strings, type hints, docstrings
+- [ ] Shallow control flow, no unnecessary complexity
 
 ### Architecture
-- [ ] Follows existing patterns
-- [ ] No unnecessary coupling or dependencies
-- [ ] Appropriate abstraction level
-- [ ] Refactors reduce complexity rather than relocate it
-- [ ] No feature logic in shared modules; file stays within a healthy size
+- [ ] Thin views, logic in services.py
+- [ ] Follows domain invariants in src/apps/<domain>/AGENTS.md
+- [ ] Documentation/API/external_swagger.yaml & swgger.yaml synced if APIs changed
 
 ### Security
-- [ ] No secrets in code
-- [ ] Input validated at boundaries
-- [ ] No injection vulnerabilities
-- [ ] Auth checks in place
-- [ ] External data sources treated as untrusted
+- [ ] No secrets in code or logs
+- [ ] Auth, RBAC, and tenant ownership checks intact
+- [ ] Input validated, parameterized queries/ORM only
 
 ### Performance
-- [ ] No N+1 patterns
-- [ ] No unbounded operations
-- [ ] Pagination on list endpoints
+- [ ] select_related / prefetch_related used where needed
+- [ ] No blocking sync calls in request handlers
 
 ### Verification
-- [ ] Tests pass
-- [ ] Build succeeds
-- [ ] Manual verification done (if applicable)
-
-### Verdict
-- [ ] **Approve** — Ready to merge
-- [ ] **Request changes** — Issues must be addressed
+- [ ] `DJANGO_ENV=testing .venv/bin/pytest Testing/unit Testing/regression -q --tb=short` passes
+- [ ] `.venv/bin/python manage.py check -v 0` and `makemigrations --check --dry-run -v 0` pass
 ```
+
 ## See Also
 
-- For detailed security review guidance, see `references/security-checklist.md`
-- For performance review checks, see `references/performance-checklist.md`
+- [AGENTS.md](../../../AGENTS.md) — Universal invariants and routing
+- [src/apps/AGENTS.md](../../../src/apps/AGENTS.md) — Backend architecture standards
 
 ## Common Rationalizations
 
 | Rationalization | Reality |
 |---|---|
-| "It works, that's good enough" | Working code that's unreadable, insecure, or architecturally wrong creates debt that compounds. |
-| "I wrote it, so I know it's correct" | Authors are blind to their own assumptions. Every change benefits from another set of eyes. |
-| "We'll clean it up later" | Later never comes. The review is the quality gate — use it. Require cleanup before merge, not after. |
-| "AI-generated code is probably fine" | AI code needs more scrutiny, not less. It's confident and plausible, even when wrong. |
-| "The tests pass, so it's good" | Tests are necessary but not sufficient. They don't catch architecture problems, security issues, or readability concerns. |
-| "The refactor makes it cleaner" | Relocating complexity isn't reducing it. If the reader still holds the same number of concepts, the structure didn't improve — look for the version where branches disappear. |
-| "It's only a small addition to this file" | Small diffs still push files past a healthy size and bolt branches onto unrelated flows. Judge the resulting structure, not the diff size. |
-| "It's just a version bump" | A bump is a behavior change you didn't write. Read the changelog; semver doesn't guarantee no breakage. |
-| "I'll upgrade everything in one PR to save time" | A bulk bump that breaks the build hides which package did it. One dependency per change keeps the cause and the revert clean. |
+| "It works, that's good enough" | Unreadable, insecure, or N+1 code creates debt that compounds. |
+| "We'll clean it up later" | Later rarely comes. Require cleanup before finishing the task. |
+| "AI-generated code is probably fine" | AI code can look plausible while violating subtle invariants (`project_id` vs `external_store_id`, Swagger sync). |
+| "The tests pass, so it's good" | Tests alone don't catch N+1 queries, missing Swagger updates, or architectural drift. |
 
 ## Red Flags
 
-- PRs merged without any review
-- Review that only checks if tests pass (ignoring other axes)
-- "LGTM" without evidence of actual review
-- Security-sensitive changes without security-focused review
-- Large PRs that are "too big to review properly" (split them)
-- No regression tests with bug fix PRs
-- Review comments without severity labels — makes it unclear what's required vs optional
-- Accepting "I'll fix it later" — it never happens
-- A refactor that moves code around without reducing the number of concepts a reader must hold
-- A change that grows an already-large file instead of decomposing it
-- New conditionals scattered into unrelated code paths (a missing abstraction)
-- A bespoke helper that duplicates an existing canonical one, or feature logic placed in a shared module
-- A bulk "bump dependencies" PR with no changelog review and no per-package isolation
-- A lockfile change that's hand-edited, uncommitted, or merged without reviewing its diff
+- Review that only checks whether `pytest` passes while ignoring security/architecture
+- "LGTM" without reading the diff or running verification
+- Missing regression tests for bug fixes
+- API changes without matching updates in `Documentation/API/`
+- Growing an already-large file without decomposing helpers
+- Accepting "I'll fix it later" for correctness or security issues
 
 ## Verification
 
 After review is complete:
 
-- [ ] All Critical issues are resolved
-- [ ] All Required (no-prefix) changes are resolved or explicitly deferred with justification
-- [ ] Tests pass
-- [ ] Build succeeds
-- [ ] The verification story is documented (what changed, how it was verified)
-- [ ] Dependency upgrades were reviewed against their changelog, isolated per package, and verified by a green suite with the lockfile diff reviewed
-
-**Presumptive blockers:** surface and propose the simpler design for each of these; escalate to Required only when the change actively makes structure worse: a refactor that relocates complexity instead of reducing it; a change that pushes a file past the size boundary with no decomposition; feature logic added to a shared module; a near-duplicate of an existing canonical helper; a silent fallback that hides an unclear invariant.
+- [ ] All Critical and Required findings are resolved
+- [ ] `DJANGO_ENV=testing .venv/bin/pytest Testing/unit Testing/regression -q --tb=short` passes
+- [ ] `.venv/bin/python manage.py check -v 0` passes
+- [ ] Verification results are documented accurately
