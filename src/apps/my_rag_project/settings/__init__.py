@@ -9,6 +9,7 @@ import os
 # If this is a test run (pytest usually sets something or we can check sys.argv), inject dummy key
 import sys
 if 'pytest' in sys.modules or 'test' in sys.argv:
+    os.environ.setdefault('DJANGO_ENV', 'testing')
     if 'SECRET_KEY' not in os.environ:
         os.environ['SECRET_KEY'] = 'django-insecure-test-key-only'
 
