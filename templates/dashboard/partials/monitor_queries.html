@@ -1,0 +1,48 @@
+<div>
+    <form id="monitor-queries-filter-form"
+          hx-get="{% url 'monitor_queries' current_project.project_id %}"
+          hx-target="#monitor-queries-table-container"
+          hx-swap="innerHTML"
+          hx-trigger="submit, change delay:150ms, keyup changed delay:350ms from:#queries-search-input"
+          style="display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: end; margin-bottom: 1rem;">
+        <input type="hidden" name="table_only" value="1">
+        <label style="font-size: 0.8rem; margin: 0; flex: 2; min-width: 180px;">Search Q&amp;A
+            <input type="search" id="queries-search-input" name="q" value="{{ search_query }}" placeholder="Search questions or answers..." style="margin: 0; font-size: 0.82rem;">
+        </label>
+        <label style="font-size: 0.8rem; margin: 0;">Time Range
+            <select name="range" style="margin: 0; font-size: 0.82rem;">
+                <option value="all" {% if range_preset == 'all' %}selected{% endif %}>All Time</option>
+                <option value="24h" {% if range_preset == '24h' %}selected{% endif %}>Last 24 Hours</option>
+                <option value="7d" {% if range_preset == '7d' %}selected{% endif %}>Last 7 Days</option>
+                <option value="30d" {% if range_preset == '30d' %}selected{% endif %}>Last 30 Days</option>
+                <option value="custom" {% if range_preset == 'custom' %}selected{% endif %}>Custom Range</option>
+            </select>
+        </label>
+        <label style="font-size: 0.8rem; margin: 0;">Start
+            <input type="date" name="start_date" value="{{ start_date }}" style="margin: 0; font-size: 0.82rem;">
+        </label>
+        <label style="font-size: 0.8rem; margin: 0;">End
+            <input type="date" name="end_date" value="{{ end_date }}" style="margin: 0; font-size: 0.82rem;">
+        </label>
+        <label style="font-size: 0.8rem; margin: 0;">Feedback
+            <select name="feedback" style="margin: 0; font-size: 0.82rem;">
+                <option value="all" {% if feedback_filter == 'all' %}selected{% endif %}>All</option>
+                <option value="up" {% if feedback_filter == 'up' %}selected{% endif %}>Thumbs Up (👍)</option>
+                <option value="down" {% if feedback_filter == 'down' %}selected{% endif %}>Thumbs Down (👎)</option>
+                <option value="unrated" {% if feedback_filter == 'unrated' %}selected{% endif %}>Unrated</option>
+            </select>
+        </label>
+        <label style="font-size: 0.8rem; margin: 0;">Status
+            <select name="status" style="margin: 0; font-size: 0.82rem;">
+                <option value="all" {% if status_filter == 'all' %}selected{% endif %}>All</option>
+                <option value="SUCCESS" {% if status_filter == 'SUCCESS' %}selected{% endif %}>Success</option>
+                <option value="ERROR" {% if status_filter == 'ERROR' %}selected{% endif %}>Error</option>
+            </select>
+        </label>
+        <button type="submit" class="outline primary" style="margin: 0; padding: 0.4rem 0.8rem; font-size: 0.82rem;">Apply</button>
+    </form>
+
+    <div id="monitor-queries-table-container">
+        {% include "dashboard/partials/monitor_queries_table.html" %}
+    </div>
+</div>

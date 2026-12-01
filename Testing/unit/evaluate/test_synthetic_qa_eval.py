@@ -114,6 +114,10 @@ class TestEvaluationServices:
     def test_get_postgres_chunks_fallback(self, mock_connect, mock_settings):
         """Test _get_postgres_chunks queries metadata_ first, and falls back to metadata on exception"""
         from src.apps.evaluate.eval_services import _get_postgres_chunks
+        from src.apps.documents.models import Document
+
+        proj = Project.objects.create(project_id="postgres_2026", display_name="PG 2026", storage_type="postgres")
+        Document.objects.create(project=proj, document_name="test.pdf", state="INDEXED")
 
         # Mock settings credentials to pass early check
         mock_settings.REMOTE_POSTGRES_CONFIG = {

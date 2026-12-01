@@ -1,0 +1,160 @@
+<div>
+    {% if error_kpis.spike_active %}
+    <div style="padding: 0.8rem 1rem; background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; border-radius: var(--pico-border-radius); margin-bottom: 1rem;">
+        <strong>🚨 Thumbs-Down Spike Detected:</strong>
+        Daily negative feedback exceeded <strong>{{ spike_trend.threshold }}%</strong> (min {{ spike_trend.min_votes }} votes/day) on
+        {% for sd in error_kpis.spike_days %}
+            <a href="{% url 'projects:dashboard' %}?project_id={{ current_project.project_id }}&tab=monitor&subtab=queries&feedback=down&range=custom&start_date={{ sd.date_iso }}&end_date={{ sd.date_iso }}"
+               style="color: #991b1b; font-weight: 700; text-decoration: underline;">{{ sd.date_iso }} ({{ sd.down_rate_pct }}%)</a>{% if not forloop.last %}, {% endif %}
+        {% endfor %}.
+    </div>
+    {% endif %}
+
+    <!-- KPI Strip -->
+    <div class="grid" style="margin-bottom: 1.25rem;">
+        <div style="background: var(--pico-card-background-color); border: 1px solid var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius); padding: 0.9rem;">
+            <small style="color: var(--pico-muted-color); text-transform: uppercase;">Runtime Errors</small>
+            <h3 style="margin: 0.25rem 0;">{{ error_kpis.total_runtime_errors }}</h3>
+        </div>
+        <div style="background: var(--pico-card-background-color); border: 1px solid var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius); padding: 0.9rem;">
+            <small style="color: var(--pico-muted-color); text-transform: uppercase;">Error Rate</small>
+            <h3 style="margin: 0.25rem 0;">{{ error_kpis.error_rate_pct }}%</h3>
+        </div>
+        <div style="background: var(--pico-card-background-color); border: 1px solid var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius); padding: 0.9rem;">
+            <small style="color: var(--pico-muted-color); text-transform: uppercase;">Failed Documents</small>
+            <h3 style="margin: 0.25rem 0;">{{ error_kpis.failed_documents }}</h3>
+        </div>
+        <div style="background: var(--pico-card-background-color); border: 1px solid var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius); padding: 0.9rem;">
+            <small style="color: var(--pico-muted-color); text-transform: uppercase;">Thumbs-Down Spike</small>
+            <div style="margin-top: 0.35rem;">
+                {% if error_kpis.spike_active %}
+                    <span class="badge badge-danger">SPIKE DETECTED</span>
+                {% else %}
+                    <span class="badge badge-success">NORMAL</span>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+
+    <!-- Daily Thumbs-Down Trend Table -->
+    <details open style="margin-bottom: 1.25rem;">
+        <summary style="cursor: pointer; font-weight: 600;">📊 Daily Thumbs-Down Trend (Last 14 Days — Threshold: {{ spike_trend.threshold }}%, Min Votes: {{ spike_trend.min_votes }})</summary>
+        {% if spike_trend.rows %}
+        <div style="overflow-x: auto; margin-top: 0.6rem;">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Date (UTC)</th>
+                        <th>Total Votes</th>
+                        <th>Thumbs Down</th>
+                        <th>Down Rate</th>
+                        <th>Status</th>
+                        <th>Inspect</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in spike_trend.rows %}
+                    <tr>
+                        <td style="font-size: 0.85rem;">{{ row.date_iso }}</td>
+                        <td>{{ row.total_votes }}</td>
+                        <td>{{ row.down_votes }}</td>
+                        <td>{{ row.down_rate_pct }}%</td>
+                        <td>
+                            {% if row.is_spike %}
+                                <span class="badge badge-danger">SPIKE</span>
+                            {% else %}
+                                <span class="badge badge-success">OK</span>
+                            {% endif %}
+                        </td>
+                        <td>
+                            <a href="{% url 'projects:dashboard' %}?project_id={{ current_project.project_id }}&tab=monitor&subtab=queries&feedback=down&range=custom&start_date={{ row.date_iso }}&end_date={{ row.date_iso }}"
+                               style="font-size: 0.8rem;">View Downvoted Queries →</a>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p style="font-size: 0.85rem; color: var(--pico-muted-color); margin-top: 0.5rem;">No feedback recorded in the last 14 days.</p>
+        {% endif %}
+    </details>
+
+    <!-- Error Feed Filters & Table -->
+    <form hx-get="{% url 'monitor_errors' current_project.project_id %}"
+          hx-target="#monitor-subtab-stage"
+          hx-swap="innerHTML"
+          style="display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: end; margin-bottom: 1rem;">
+        <label style="font-size: 0.8rem; margin: 0;">Time Range
+            <select name="range" style="margin: 0; font-size: 0.82rem;">
+                <option value="24h" {% if range_preset == '24h' %}selected{% endif %}>Last 24h</option>
+                <option value="7d" {% if range_preset == '7d' %}selected{% endif %}>Last 7 Days</option>
+                <option value="30d" {% if range_preset == '30d' %}selected{% endif %}>Last 30 Days</option>
+                <option value="custom" {% if range_preset == 'custom' %}selected{% endif %}>Custom</option>
+            </select>
+        </label>
+        <label style="font-size: 0.8rem; margin: 0;">Error Type
+            <select name="error_type" style="margin: 0; font-size: 0.82rem;">
+                <option value="all" {% if error_type == 'all' %}selected{% endif %}>All Errors</option>
+                <option value="chat" {% if error_type == 'chat' %}selected{% endif %}>Chat / RAG</option>
+                <option value="ingestion" {% if error_type == 'ingestion' %}selected{% endif %}>Ingestion</option>
+            </select>
+        </label>
+        <label style="font-size: 0.8rem; margin: 0;">Start
+            <input type="date" name="start_date" value="{{ start_date }}" style="margin: 0; font-size: 0.82rem;">
+        </label>
+        <label style="font-size: 0.8rem; margin: 0;">End
+            <input type="date" name="end_date" value="{{ end_date }}" style="margin: 0; font-size: 0.82rem;">
+        </label>
+        <button type="submit" class="outline primary" style="margin: 0; padding: 0.4rem 0.85rem; font-size: 0.82rem;">Filter</button>
+    </form>
+
+    {% if error_feed.items %}
+    <div style="overflow-x: auto;">
+        <table>
+            <thead>
+                <tr>
+                    <th>Timestamp</th>
+                    <th>Type</th>
+                    <th>Status</th>
+                    <th>Query / Document</th>
+                    <th>Error Summary</th>
+                    <th>Inspect</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in error_feed.items %}
+                <tr>
+                    <td style="font-size: 0.8rem; white-space: nowrap;">{{ item.timestamp|date:"Y-m-d H:i" }}</td>
+                    <td><span class="badge badge-secondary">{{ item.kind|upper }}</span></td>
+                    <td><span class="badge badge-danger">{{ item.status }}</span></td>
+                    <td style="font-size: 0.83rem;">{{ item.title|truncatechars:80 }}</td>
+                    <td style="font-size: 0.8rem;">
+                        <details>
+                            <summary style="cursor: pointer;">{{ item.summary|truncatechars:80 }}</summary>
+                            <pre style="white-space: pre-wrap; font-size: 0.75rem; margin-top: 0.4rem;">{{ item.detail }}</pre>
+                        </details>
+                    </td>
+                    <td>
+                        {% if item.trace_id %}
+                        <button type="button"
+                                class="outline secondary"
+                                style="padding: 0.25rem 0.55rem; font-size: 0.78rem; margin: 0;"
+                                hx-get="{% url 'telemetry_trace_detail' current_project.project_id item.trace_id %}"
+                                hx-target="#monitor-subtab-stage"
+                                hx-swap="innerHTML">
+                            🔍 Waterfall
+                        </button>
+                        {% else %}
+                        <span style="color: var(--pico-muted-color); font-size: 0.8rem;">—</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p style="color: var(--pico-muted-color); font-size: 0.9rem;">No errors found for the selected filters.</p>
+    {% endif %}
+</div>

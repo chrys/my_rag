@@ -86,7 +86,7 @@
                        hx-target="#dashboard-workspace" 
                        hx-push-url="true"
                        onclick="setActiveSidebarLink(this)">
-                        ⚙️ Parameters
+                        ⚙️ Project Parameters
                     </a>
                     <a href="{% url 'projects:prompt' current_project.project_id %}" 
                        class="sidebar-link {% if active_tab == 'prompt' %}active{% endif %}"

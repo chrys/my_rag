@@ -190,8 +190,8 @@ class TestProjectModel:
         assert excinfo.value.message_dict['storage_type'][0] == "This functionality has not been implemented yet."
 
     def test_project_gfs_validation_success(self):
-        """Test that Google File Search projects pass full_clean validation with allowed models"""
-        for model_name in ['gemini-2.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.7-flash']:
+        """Test that Google File Search projects pass full_clean validation with any non-local gemini-* model"""
+        for model_name in ['gemini-2.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.7-flash', 'gemini-4.0-pro']:
             project = Project(
                 project_id=f'gfs_valid_{model_name.replace(".", "_").replace("-", "_")}',
                 display_name='GFS Valid Project',
@@ -218,16 +218,16 @@ class TestProjectModel:
         assert 'llm_model' in excinfo.value.message_dict
 
     def test_project_gfs_parameter_constraints_enforced(self):
-        """Test that GFS projects enforce disabling of hyde, synthesizer and response_mode defaults"""
+        """Test that GFS projects enforce disabling of hyde and compact response_mode defaults"""
         project = Project.objects.create(
             project_id='gfs_params_check',
             display_name='GFS Params Check',
             storage_type='google',
             use_hyde=True,
-            synthesizer=True
+            response_mode='refine'
         )
         assert project.use_hyde is False
-        assert project.synthesizer is False
+        assert project.response_mode == 'compact'
 
     def test_project_declares_postgres_storage_choice(self):
         """Test the model exposes postgres as a first-class storage choice."""
@@ -309,30 +309,45 @@ class TestProjectModel:
         assert active.first().display_name == 'Active Project'
 
     def test_project_parameter_placeholders_defaults(self):
-        """Test that the new parameter placeholders default values are correct."""
+        """Test that project parameter defaults and removed dead fields are accurate."""
         project = Project.objects.create(
             project_id='params_defaults',
             display_name='Params Defaults'
         )
-        assert project.synthesizer is False
-        assert project.document_parsing == 'markitdown'
+        assert not hasattr(project, 'synthesizer')
+        assert not hasattr(project, 'document_parsing')
         assert project.embedding_model == 'models/gemini-embedding-001'
         assert project.custom_prompt is False
+        assert project.thumbs_down_spike_threshold == 20.0
+        assert project.thumbs_down_min_daily_votes == 5
 
     def test_project_parameter_placeholders_custom(self):
-        """Test that the new parameter placeholders accept custom values."""
+        """Test that project parameters and spike thresholds accept custom values."""
         project = Project.objects.create(
             project_id='params_custom',
             display_name='Params Custom',
-            synthesizer=True,
-            document_parsing='markitdown',
             embedding_model='gemini-1',
-            custom_prompt=True
+            custom_prompt=True,
+            thumbs_down_spike_threshold=15.0,
+            thumbs_down_min_daily_votes=10,
         )
-        assert project.synthesizer is True
-        assert project.document_parsing == 'markitdown'
         assert project.embedding_model == 'gemini-1'
         assert project.custom_prompt is True
+        assert project.thumbs_down_spike_threshold == 15.0
+        assert project.thumbs_down_min_daily_votes == 10
+
+    def test_project_spike_threshold_validation(self):
+        """Test clean() rejects invalid thumbs-down spike threshold or min votes."""
+        from django.core.exceptions import ValidationError
+        project = Project(
+            project_id='invalid_spike_cfg',
+            display_name='Invalid Spike',
+            storage_type='postgres',
+            thumbs_down_spike_threshold=150.0,
+        )
+        with pytest.raises(ValidationError) as excinfo:
+            project.full_clean()
+        assert 'thumbs_down_spike_threshold' in excinfo.value.message_dict
 
 
 @pytest.mark.django_db

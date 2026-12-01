@@ -1,0 +1,79 @@
+<div>
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.5rem;">
+        <p style="margin: 0; font-size: 0.85rem; color: var(--pico-muted-color);">
+            Cached health checks (PostgreSQL: 15s TTL, Gemini API: 60s TTL).
+        </p>
+        <button type="button"
+                class="outline primary"
+                style="padding: 0.35rem 0.85rem; font-size: 0.82rem; margin: 0;"
+                hx-get="{% url 'monitor_integrations' current_project.project_id %}?force=1"
+                hx-target="#monitor-subtab-stage"
+                hx-swap="innerHTML">
+            🔄 Re-check Now
+        </button>
+    </div>
+
+    {% if cooldown_warning %}
+    <div style="padding: 0.6rem 0.9rem; background: #fef3c7; color: #92400e; border-radius: var(--pico-border-radius); margin-bottom: 1rem; font-size: 0.84rem;">
+        ⏳ {{ cooldown_warning }}
+    </div>
+    {% endif %}
+
+    <div class="grid">
+        <!-- PostgreSQL Health Card -->
+        <div style="background: var(--pico-card-background-color); border: 1px solid var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius); padding: 1.1rem;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.6rem;">
+                <h4 style="margin: 0;">🐘 PostgreSQL</h4>
+                {% if pg_health.status == 'UP' %}
+                    <span class="badge badge-success">UP</span>
+                {% else %}
+                    <span class="badge badge-danger">DOWN</span>
+                {% endif %}
+            </div>
+            <p style="margin: 0.25rem 0; font-size: 0.85rem;">
+                <strong>Latency:</strong> {{ pg_health.latency_ms }} ms
+            </p>
+            <p style="margin: 0.25rem 0; font-size: 0.85rem;">
+                <strong>Storage Mode:</strong> <code>{{ pg_health.storage_mode }}</code>
+            </p>
+            <p style="margin: 0.25rem 0; font-size: 0.8rem; color: var(--pico-muted-color);">
+                <strong>Last Checked:</strong> {{ pg_health.last_checked }}
+            </p>
+            {% if pg_health.error_message %}
+            <div style="margin-top: 0.6rem; padding: 0.5rem 0.75rem; background: #fee2e2; color: #991b1b; border-radius: var(--pico-border-radius); font-size: 0.8rem;">
+                {{ pg_health.error_message }}
+            </div>
+            {% endif %}
+        </div>
+
+        <!-- Gemini API Health Card -->
+        <div style="background: var(--pico-card-background-color); border: 1px solid var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius); padding: 1.1rem;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.6rem;">
+                <h4 style="margin: 0;">✨ Gemini API</h4>
+                {% if gemini_health.status == 'ACTIVE' %}
+                    <span class="badge badge-success">ACTIVE</span>
+                {% elif gemini_health.status == 'DEGRADED' %}
+                    <span class="badge badge-primary" style="background: #f59e0b; color: #fff;">DEGRADED</span>
+                {% elif gemini_health.status == 'UNCONFIGURED' %}
+                    <span class="badge badge-danger">UNCONFIGURED</span>
+                {% else %}
+                    <span class="badge badge-danger">DOWN</span>
+                {% endif %}
+            </div>
+            <p style="margin: 0.25rem 0; font-size: 0.85rem;">
+                <strong>Latency:</strong> {{ gemini_health.latency_ms }} ms
+            </p>
+            <p style="margin: 0.25rem 0; font-size: 0.85rem;">
+                <strong>Configured Model:</strong> <code>{{ gemini_health.configured_model }}</code>
+            </p>
+            <p style="margin: 0.25rem 0; font-size: 0.8rem; color: var(--pico-muted-color);">
+                <strong>Last Checked:</strong> {{ gemini_health.last_checked }}
+            </p>
+            {% if gemini_health.error_message %}
+            <div style="margin-top: 0.6rem; padding: 0.5rem 0.75rem; background: #fee2e2; color: #991b1b; border-radius: var(--pico-border-radius); font-size: 0.8rem;">
+                {{ gemini_health.error_message }}
+            </div>
+            {% endif %}
+        </div>
+    </div>
+</div>

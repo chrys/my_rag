@@ -39,6 +39,81 @@
 </article>
 
 <script>
+    const chatSessionId = 'dash_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now();
+
+    function getCsrfToken() {
+        const csrfEl = document.querySelector('meta[name="csrf-token"]');
+        return csrfEl ? csrfEl.getAttribute('content') : '';
+    }
+
+    function appendChatFeedbackBar(aiDiv, projectId, messageId, conversationId, query, replyText) {
+        const bar = document.createElement('div');
+        bar.style = 'display: flex; align-items: center; gap: 0.4rem; margin-top: 0.6rem; padding-top: 0.45rem; border-top: 1px dashed var(--pico-card-border-color, #cbd5e1); font-size: 0.78rem;';
+
+        const upBtn = document.createElement('button');
+        upBtn.type = 'button';
+        upBtn.className = 'outline secondary';
+        upBtn.style = 'padding: 0.18rem 0.55rem; font-size: 0.78rem; margin: 0;';
+        upBtn.textContent = '👍';
+        upBtn.title = 'Helpful response';
+
+        const downBtn = document.createElement('button');
+        downBtn.type = 'button';
+        downBtn.className = 'outline secondary';
+        downBtn.style = 'padding: 0.18rem 0.55rem; font-size: 0.78rem; margin: 0;';
+        downBtn.textContent = '👎';
+        downBtn.title = 'Report inaccurate or incomplete answer (triggers HITL Triage Queue)';
+
+        const statusSpan = document.createElement('span');
+        statusSpan.style = 'color: var(--pico-muted-color); margin-left: 0.25rem;';
+
+        async function sendVote(value, activeBtn) {
+            upBtn.disabled = true;
+            downBtn.disabled = true;
+            statusSpan.textContent = 'Sending feedback...';
+            try {
+                const resp = await fetch('/rag/api/chatbot/feedback/', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': getCsrfToken()
+                    },
+                    body: JSON.stringify({
+                        store_id: projectId,
+                        message_id: messageId || ('dash_' + Date.now()),
+                        conversation_id: conversationId || chatSessionId,
+                        value: value,
+                        query: query,
+                        reply: replyText
+                    })
+                });
+                const fbData = await resp.json();
+                if (!resp.ok || fbData.error) {
+                    upBtn.disabled = false;
+                    downBtn.disabled = false;
+                    statusSpan.textContent = `⚠️ ${fbData.error || 'Failed to save feedback.'}`;
+                    return;
+                }
+                activeBtn.className = 'primary';
+                statusSpan.textContent = value === 'down'
+                    ? 'Sent to Evaluate → Triage Queue'
+                    : 'Thanks for your feedback!';
+            } catch (err) {
+                upBtn.disabled = false;
+                downBtn.disabled = false;
+                statusSpan.textContent = '⚠️ Network error saving feedback.';
+            }
+        }
+
+        upBtn.addEventListener('click', () => sendVote('up', upBtn));
+        downBtn.addEventListener('click', () => sendVote('down', downBtn));
+
+        bar.appendChild(upBtn);
+        bar.appendChild(downBtn);
+        bar.appendChild(statusSpan);
+        aiDiv.appendChild(bar);
+    }
+
     function submitChatStream(projectId) {
         const input = document.getElementById('chat-user-input');
         const container = document.getElementById('chat-messages-container');
@@ -59,8 +134,7 @@
         container.appendChild(aiDiv);
         container.scrollTop = container.scrollHeight;
 
-        const csrfEl = document.querySelector('meta[name="csrf-token"]');
-        const csrfToken = csrfEl ? csrfEl.getAttribute('content') : '';
+        const csrfToken = getCsrfToken();
 
         // Perform request
         fetch('/rag/api/chat/', {
@@ -71,7 +145,8 @@
             },
             body: JSON.stringify({
                 query: query,
-                store_id: projectId
+                store_id: projectId,
+                session_id: chatSessionId
             })
         }).then(async res => {
             const contentType = res.headers.get('content-type') || '';
@@ -82,6 +157,7 @@
                     return;
                 }
                 const responseHtml = data.bot_response_html || data.bot_response || data.response || 'No response returned.';
+                const rawReply = data.bot_response || data.response || aiDiv.textContent || '';
                 let formattedHtml = `<div style="line-height: 1.5;">${responseHtml}</div>`;
                 
                 if (data.source_documents && data.source_documents.length > 0) {
@@ -95,12 +171,24 @@
                     </div>`;
                 }
                 aiDiv.innerHTML = formattedHtml;
+                appendChatFeedbackBar(
+                    aiDiv,
+                    projectId,
+                    data.message_id || '',
+                    data.conversation_id || chatSessionId,
+                    data.user_message || query,
+                    rawReply
+                );
                 container.scrollTop = container.scrollHeight;
             } else {
                 // Streaming SSE fallback
                 const reader = res.body.getReader();
                 const decoder = new TextDecoder();
+                const bodySpan = document.createElement('div');
+                bodySpan.style = 'line-height: 1.5; white-space: pre-wrap;';
                 aiDiv.innerHTML = '';
+                aiDiv.appendChild(bodySpan);
+                let streamedText = '';
 
                 function read() {
                     reader.read().then(({done, value}) => {
@@ -112,8 +200,12 @@
                                 try {
                                     const data = JSON.parse(line.substring(6));
                                     if (data.token) {
-                                        aiDiv.innerText += data.token;
+                                        streamedText += data.token;
+                                        bodySpan.textContent = streamedText;
                                         container.scrollTop = container.scrollHeight;
+                                    }
+                                    if (data.done) {
+                                        appendChatFeedbackBar(aiDiv, projectId, data.message_id || '', chatSessionId, query, streamedText);
                                     }
                                 } catch(e) {}
                             }

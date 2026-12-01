@@ -1188,9 +1188,89 @@ def _check_project_permission(request, project) -> bool:
     return True
 
 
+_ACTIVE_WEB_SYNC_THREADS: dict[int, object] = {}
+_STALE_WEB_SYNC_AGE_MINUTES = 5
+
+
+def _reconcile_stale_web_source(web_source) -> None:
+    """Recover a WebSource stuck in DISCOVERING/INDEXING when no active worker exists and updated_at is stale."""
+    if not web_source or web_source.sync_status not in ("DISCOVERING", "INDEXING"):
+        return
+    active_thread = _ACTIVE_WEB_SYNC_THREADS.get(web_source.id)
+    if active_thread is not None and getattr(active_thread, "is_alive", lambda: False)():
+        return
+
+    from datetime import timedelta
+    from django.utils import timezone
+
+    if not web_source.updated_at or web_source.updated_at > timezone.now() - timedelta(minutes=_STALE_WEB_SYNC_AGE_MINUTES):
+        return
+
+    total = web_source.pages.count()
+    indexed = web_source.pages.filter(status="INDEXED").count()
+    pending = web_source.pages.filter(status__in=["PENDING", "MODIFIED"]).count()
+    failed = web_source.pages.filter(status="FAILED").count()
+
+    web_source.total_pages_count = total
+    web_source.indexed_pages_count = indexed
+    web_source.pending_pages_count = pending
+    web_source.failed_pages_count = failed
+
+    if total > 0 and pending == 0 and (indexed + failed) >= total:
+        web_source.sync_status = "COMPLETED"
+        web_source.error_message = ""
+    else:
+        web_source.sync_status = "FAILED"
+        web_source.error_message = (
+            "Background sync did not finish (server restarted or timed out). "
+            "Run 'Check for Updates' or 'Index New / Modified Pages' to resume."
+        )
+
+    web_source.save(
+        update_fields=[
+            "sync_status",
+            "total_pages_count",
+            "indexed_pages_count",
+            "pending_pages_count",
+            "failed_pages_count",
+            "error_message",
+            "updated_at",
+        ]
+    )
+
+
+def _start_web_lifecycle_thread(web_source_id: int, mode: str) -> None:
+    """Launch run_web_lifecycle in a daemon thread while tracking active WebSource threads."""
+    import threading
+    from src.apps.documents.web_crawler_services import run_web_lifecycle
+
+    def _runner(ws_id: int) -> None:
+        try:
+            from django.db import connection
+            connection.close()
+            ws = WebSource.objects.get(id=ws_id)
+            run_web_lifecycle(ws, mode=mode)
+        except Exception as exc:
+            logger.error(f"Background web lifecycle ({mode}) failed for WebSource {ws_id}: {exc}")
+            try:
+                WebSource.objects.filter(id=ws_id).update(
+                    sync_status="FAILED",
+                    error_message=str(exc),
+                )
+            except Exception:
+                pass
+        finally:
+            _ACTIVE_WEB_SYNC_THREADS.pop(ws_id, None)
+
+    thread = threading.Thread(target=_runner, args=(web_source_id,), daemon=True)
+    _ACTIVE_WEB_SYNC_THREADS[web_source_id] = thread
+    thread.start()
+
+
 def get_web_source_context(web_source) -> dict:
     """Return common context dictionary for WebSource and WebPages."""
     if web_source:
+        _reconcile_stale_web_source(web_source)
         total = web_source.total_pages_count
         indexed = web_source.indexed_pages_count
         progress_pct = int(round((indexed / total) * 100)) if total > 0 else 0
@@ -1247,21 +1327,7 @@ def web_sync(request, store_id):
     web_source.sync_status = "DISCOVERING"
     web_source.save(update_fields=["sync_status", "updated_at"])
 
-    import threading
-    from src.apps.documents.web_crawler_services import run_web_lifecycle
-
-    def _bg_sync(ws_id):
-        try:
-            from django.db import connection
-            connection.close()
-            ws = WebSource.objects.get(id=ws_id)
-            run_web_lifecycle(ws, mode="sync")
-        except Exception as exc:
-            import logging
-            logging.getLogger(__name__).error(f"Background web sync failed for WebSource {ws_id}: {exc}")
-
-    thread = threading.Thread(target=_bg_sync, args=(web_source.id,), daemon=True)
-    thread.start()
+    _start_web_lifecycle_thread(web_source.id, mode="sync")
 
     return render_web_section(
         request,
@@ -1283,21 +1349,7 @@ def web_index_new(request, store_id):
     web_source.sync_status = "INDEXING"
     web_source.save(update_fields=["sync_status", "updated_at"])
 
-    import threading
-    from src.apps.documents.web_crawler_services import run_web_lifecycle
-
-    def _bg_index_new(ws_id):
-        try:
-            from django.db import connection
-            connection.close()
-            ws = WebSource.objects.get(id=ws_id)
-            run_web_lifecycle(ws, mode="index_new")
-        except Exception as exc:
-            import logging
-            logging.getLogger(__name__).error(f"Background web indexing failed for WebSource {ws_id}: {exc}")
-
-    thread = threading.Thread(target=_bg_index_new, args=(web_source.id,), daemon=True)
-    thread.start()
+    _start_web_lifecycle_thread(web_source.id, mode="index_new")
 
     return render_web_section(
         request,
@@ -1319,21 +1371,7 @@ def web_reindex(request, store_id):
     web_source.sync_status = "DISCOVERING"
     web_source.save(update_fields=["sync_status", "updated_at"])
 
-    import threading
-    from src.apps.documents.web_crawler_services import run_web_lifecycle
-
-    def _bg_reindex(ws_id):
-        try:
-            from django.db import connection
-            connection.close()
-            ws = WebSource.objects.get(id=ws_id)
-            run_web_lifecycle(ws, mode="full")
-        except Exception as exc:
-            import logging
-            logging.getLogger(__name__).error(f"Background full re-indexing failed for WebSource {ws_id}: {exc}")
-
-    thread = threading.Thread(target=_bg_reindex, args=(web_source.id,), daemon=True)
-    thread.start()
+    _start_web_lifecycle_thread(web_source.id, mode="full")
 
     return render_web_section(
         request,

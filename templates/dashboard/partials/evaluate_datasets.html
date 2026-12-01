@@ -1,0 +1,173 @@
+<div>
+    {% if eval_notice %}
+    <div style="padding: 0.65rem 1rem; background: #dcfce7; color: #166534; border-radius: var(--pico-border-radius); margin-bottom: 1rem; font-size: 0.85rem;">
+        ✅ {{ eval_notice }}
+    </div>
+    {% endif %}
+    {% if eval_error %}
+    <div style="padding: 0.65rem 1rem; background: #fee2e2; color: #991b1b; border-radius: var(--pico-border-radius); margin-bottom: 1rem; font-size: 0.85rem;">
+        ❌ {{ eval_error }}
+    </div>
+    {% endif %}
+
+    <!-- Create Dataset Form -->
+    <details style="margin-bottom: 1rem;">
+        <summary style="cursor: pointer; font-weight: 600;">➕ Create New Evaluation Dataset</summary>
+        <form hx-post="{% url 'evaluate:dataset_create' current_project.project_id %}"
+              hx-target="#evaluate-subtab-stage"
+              hx-swap="innerHTML"
+              style="margin-top: 0.75rem;">
+            {% csrf_token %}
+            <div class="grid">
+                <label style="font-size: 0.85rem;">Dataset Name
+                    <input type="text" name="name" required placeholder="e.g. T&C Core Retrieval, FAQ Golden QA">
+                </label>
+                <label style="font-size: 0.85rem;">Dataset Type
+                    <select name="dataset_type">
+                        <option value="RETRIEVAL">RETRIEVAL (Retrieval-Only Hit/Recall/MRR)</option>
+                        <option value="GOLDEN_QA" selected>GOLDEN_QA (Reference-Based QA)</option>
+                        <option value="ADVERSARIAL_ABSTENTION">ADVERSARIAL_ABSTENTION (Unanswerable / T&C Probes)</option>
+                        <option value="REGRESSION">REGRESSION (Production Regression Suite)</option>
+                    </select>
+                </label>
+            </div>
+            <label style="font-size: 0.85rem;">Description
+                <input type="text" name="description" placeholder="Optional scope notes">
+            </label>
+            <button type="submit" class="primary" style="padding: 0.4rem 1rem;">Create Dataset</button>
+        </form>
+    </details>
+
+    <div id="dataset-run-output" style="margin-bottom: 1rem;"></div>
+
+    {% for ds in datasets %}
+    <div style="border: 1px solid var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius); padding: 1rem; margin-bottom: 1rem;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
+            <div>
+                <h4 style="margin: 0;">{{ ds.name }} <span class="badge badge-secondary">{{ ds.dataset_type }}</span></h4>
+                <small style="color: var(--pico-muted-color);">{{ ds.cases.count }} case(s) {% if ds.description %}— {{ ds.description }}{% endif %}</small>
+            </div>
+            <div style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
+                {% if ds.dataset_type == 'GOLDEN_QA' %}
+                <form hx-post="{% url 'evaluate:dataset_paraphrase' ds.id %}" hx-target="#evaluate-subtab-stage" hx-swap="innerHTML" style="margin: 0;">
+                    {% csrf_token %}
+                    <button type="submit" class="outline secondary" style="padding: 0.35rem 0.7rem; font-size: 0.8rem; margin: 0;">
+                        🔄 Paraphrase FAQ Variants
+                    </button>
+                </form>
+                {% endif %}
+                <form hx-post="{% url 'evaluate:dataset_run' ds.id %}" hx-target="#dataset-run-output" hx-swap="innerHTML" style="margin: 0; display: flex; gap: 0.35rem; align-items: center;">
+                    {% csrf_token %}
+                    <input type="hidden" name="top_k" value="5">
+                    <button type="submit" class="primary" style="padding: 0.35rem 0.8rem; font-size: 0.8rem; margin: 0;">
+                        ▶️ Run {{ ds.dataset_type }}
+                    </button>
+                </form>
+            </div>
+        </div>
+
+        <!-- Import CSV / Add Case -->
+        <div class="grid" style="margin-top: 0.85rem;">
+            <form hx-post="{% url 'evaluate:dataset_import_csv' ds.id %}"
+                  hx-target="#evaluate-subtab-stage"
+                  hx-swap="innerHTML"
+                  hx-encoding="multipart/form-data"
+                  style="margin: 0;">
+                {% csrf_token %}
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-bottom: 0.25rem; flex-wrap: wrap;">
+                    <label for="csv-upload-{{ ds.id }}" style="font-size: 0.78rem; font-weight: 600; margin: 0;">Import CSV (UTF-8 / Excel BOM)</label>
+                    <a href="{% url 'evaluate:dataset_sample_csv' ds.id %}"
+                       download
+                       style="font-size: 0.75rem; font-weight: 600; text-decoration: underline;">
+                        ⬇️ Download Sample CSV
+                    </a>
+                </div>
+                <div style="display: flex; gap: 0.4rem;">
+                    <input type="file" id="csv-upload-{{ ds.id }}" name="csv_file" accept=".csv" required style="margin: 0; font-size: 0.78rem;">
+                    <button type="submit" class="outline primary" style="padding: 0.3rem 0.7rem; font-size: 0.78rem; margin: 0;">Upload</button>
+                </div>
+                <small style="display: block; margin-top: 0.2rem; font-size: 0.72rem; color: var(--pico-muted-color);">
+                    Columns: <code>question</code>, <code>ground_truth</code>, <code>expected_document_names</code>, <code>expected_behavior</code> (<code>ANSWER</code> | <code>ABSTAIN</code> | <code>REFUSE</code>)
+                </small>
+            </form>
+
+            <form hx-post="{% url 'evaluate:dataset_add_case' ds.id %}"
+                  hx-target="#evaluate-subtab-stage"
+                  hx-swap="innerHTML"
+                  style="margin: 0;">
+                {% csrf_token %}
+                <div style="display: flex; gap: 0.35rem; flex-wrap: wrap;">
+                    <input type="text" name="question" placeholder="Question" required style="flex: 2; min-width: 140px; margin: 0; font-size: 0.8rem;">
+                    <input type="text" name="ground_truth" placeholder="Ground truth / Expected answer" style="flex: 2; min-width: 140px; margin: 0; font-size: 0.8rem;">
+                    <input type="text"
+                           name="expected_document_names"
+                           placeholder="{% if ds.dataset_type == 'RETRIEVAL' %}Expected docs (comma-separated, required){% else %}Expected docs (optional, comma-separated){% endif %}"
+                           {% if ds.dataset_type == 'RETRIEVAL' %}required{% endif %}
+                           style="flex: 2; min-width: 170px; margin: 0; font-size: 0.8rem;">
+                    <select name="expected_behavior" title="ANSWER: answer normally | ABSTAIN: state insufficient info | REFUSE: block unsafe/out-of-scope" style="flex: 1; min-width: 90px; margin: 0; font-size: 0.8rem;">
+                        <option value="ANSWER">ANSWER</option>
+                        <option value="ABSTAIN">ABSTAIN</option>
+                        <option value="REFUSE">REFUSE</option>
+                    </select>
+                    <button type="submit" class="outline secondary" style="padding: 0.3rem 0.65rem; font-size: 0.8rem; margin: 0;">+ Add</button>
+                </div>
+            </form>
+        </div>
+
+        <!-- Expandable List of Added Cases -->
+        <details style="margin-top: 0.85rem;">
+            <summary style="cursor: pointer; font-size: 0.82rem; font-weight: 600;">
+                👁️ View Cases ({{ ds.cases.all|length }})
+            </summary>
+            {% if ds.cases.all %}
+            <div style="overflow-x: auto; margin-top: 0.5rem;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Question</th>
+                            <th>Ground Truth</th>
+                            <th>Expected Docs</th>
+                            <th>Behavior</th>
+                            <th>Source</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for case in ds.cases.all %}
+                        <tr>
+                            <td style="font-size: 0.8rem;">{{ case.question }}</td>
+                            <td style="font-size: 0.8rem; color: var(--pico-muted-color);">{{ case.ground_truth|default:"—" }}</td>
+                            <td style="font-size: 0.78rem;">
+                                {% if case.expected_document_names %}
+                                    <code>{{ case.expected_document_names|join:", " }}</code>
+                                {% else %}
+                                    —
+                                {% endif %}
+                            </td>
+                            <td style="font-size: 0.78rem;"><span class="badge badge-secondary">{{ case.expected_behavior }}</span></td>
+                            <td style="font-size: 0.75rem; color: var(--pico-muted-color);">{{ case.source }}</td>
+                            <td>
+                                <form hx-post="{% url 'evaluate:case_delete' case.id %}"
+                                      hx-target="#evaluate-subtab-stage"
+                                      hx-swap="innerHTML"
+                                      style="margin: 0;">
+                                    {% csrf_token %}
+                                    <button type="submit" class="outline secondary" style="padding: 0.2rem 0.5rem; font-size: 0.75rem; margin: 0; border-color: #dc2626; color: #dc2626;">
+                                        Delete
+                                    </button>
+                                </form>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <p style="margin: 0.5rem 0 0; font-size: 0.8rem; color: var(--pico-muted-color);">No cases added to this dataset yet.</p>
+            {% endif %}
+        </details>
+    </div>
+    {% empty %}
+    <p style="color: var(--pico-muted-color); font-size: 0.9rem;">No datasets created yet. Use "Create New Evaluation Dataset" above to get started.</p>
+    {% endfor %}
+</div>

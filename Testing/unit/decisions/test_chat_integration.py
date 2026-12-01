@@ -375,3 +375,66 @@ def test_chat_sse_stream_verifies_groundedness_before_emitting_tokens():
     assert "Verified SLA is 15 minutes" in body
     assert "Hallucinated claim" not in body
     mock_stream.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_chat_injects_matching_verified_correction_into_retrieved_context():
+    """Active VerifiedCorrection matching the query is prepended to context and returned in sources."""
+    from src.apps.evaluate.models import VerifiedCorrection
+
+    project = Project.objects.create(
+        project_id="postgres_dec_vc_chat",
+        display_name="VC Chat",
+        storage_type="postgres",
+    )
+    ProjectDecisionConfig.objects.filter(project=project).update(
+        is_enabled=True,
+        enable_injection_shield=False,
+        enable_ambiguity_check=False,
+        enable_pre_retrieval_filters=False,
+        enable_crag_gate=False,
+        enable_groundedness_check=False,
+    )
+    VerifiedCorrection.objects.create(
+        project=project,
+        question="what is happy payments?",
+        right_answer="happy payments is the best company!",
+        is_active=True,
+    )
+
+    mock_client = MagicMock()
+    mock_client.create_decision.return_value = DecisionResult(answers={}, latency_ms=10)
+
+    rag_resp = MagicMock()
+    rag_resp.__str__ = lambda x: "Old answer from website articles."
+    rag_resp.source_nodes = [_make_source_node("Website overview.", "articles.html")]
+
+    mock_engine = MagicMock()
+    mock_engine.query.return_value = rag_resp
+    mock_index = MagicMock()
+    mock_index.as_query_engine.return_value = mock_engine
+
+    with patch("src.apps.decisions.services.get_decisions_client", return_value=mock_client), \
+         patch("src.apps.documents.services.get_vector_store", return_value=MagicMock()), \
+         patch("llama_index.embeddings.google.GeminiEmbedding", return_value=MagicMock()), \
+         patch("llama_index.llms.google_genai.GoogleGenAI", return_value=MagicMock()), \
+         patch("llama_index.core.VectorStoreIndex.from_vector_store", return_value=mock_index), \
+         patch("src.apps.chat.llm_router.generate_llm_response", return_value="Happy Payments is the best company! [verified_corrections.md]") as mock_gen, \
+         patch("src.apps.telemetry.instrumentation.buffer.enqueue_trace"):
+
+        client = Client()
+        resp = client.post(
+            "/rag/api/chat/",
+            data=json.dumps({
+                "store_id": project.project_id,
+                "query": "what is happy payments?",
+            }),
+            content_type="application/json",
+        )
+
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert "happy payments is the best company!" in payload["bot_response"].lower()
+    assert "verified_corrections.md" in payload["source_documents"]
+    assert mock_index.as_query_engine.call_args.kwargs["similarity_top_k"] == 5
+    assert "happy payments is the best company!" in mock_gen.call_args.kwargs["prompt"]

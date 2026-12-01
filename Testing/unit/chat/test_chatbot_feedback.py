@@ -390,5 +390,24 @@ class TestProjectFeedbackHTMXView:
         assert "Pricing info?" in body_filtered
         assert "Cancellation policy?" not in body_filtered
 
+    def test_dashboard_chat_partial_renders_thumbs_feedback_buttons(self):
+        user = User.objects.create_user(username="dashchatuser", password="password")
+        project = Project.objects.create(
+            project_id="postgres_dash_chat_fb_test",
+            display_name="Dashboard Chat FB",
+            storage_type="postgres",
+            user=user,
+        )
+        client = Client()
+        client.login(username="dashchatuser", password="password")
+
+        resp = client.get(f"/rag/projects/{project.project_id}/chat-tab/", HTTP_HX_REQUEST="true")
+        assert resp.status_code == 200
+        html = resp.content.decode("utf-8")
+        assert "appendChatFeedbackBar" in html
+        assert "/rag/api/chatbot/feedback/" in html
+        assert "👍" in html
+        assert "👎" in html
+
 
 

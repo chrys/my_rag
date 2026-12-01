@@ -111,3 +111,27 @@ class TestWebViews:
 
         response = client.get(f"/rag/projects/{project.project_id}/web/status/")
         assert response.status_code in (403, 404)
+
+    def test_web_status_recovers_stale_completed_indexing_state(self, client, web_project):
+        from datetime import timedelta
+        from django.utils import timezone
+
+        project, source = web_project
+        WebPage.objects.create(
+            web_source=source,
+            url="https://docs.example.com/guides/a",
+            status="INDEXED",
+        )
+        source.sync_status = "INDEXING"
+        source.total_pages_count = 1
+        source.indexed_pages_count = 1
+        source.save()
+        WebSource.objects.filter(id=source.id).update(updated_at=timezone.now() - timedelta(minutes=10))
+
+        response = client.get(f"/rag/projects/{project.project_id}/web/status/")
+        assert response.status_code == 200
+        content = response.content.decode("utf-8")
+        assert 'hx-trigger="every 2s"' not in content
+        assert "COMPLETED" in content
+        source.refresh_from_db()
+        assert source.sync_status == "COMPLETED"

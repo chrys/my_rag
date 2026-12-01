@@ -32,6 +32,7 @@ class ProjectSerializer(serializers.ModelSerializer):
             'external_store_id', 'description', 'is_active',
             'embedding_model', 'llm_model', 'disable_thinking',
             'custom_prompt', 'allow_api_custom_prompt',
+            'thumbs_down_spike_threshold', 'thumbs_down_min_daily_votes',
             'document_count', 'last_indexed_at', 'created_at',
             'updated_at', 'system_prompt'
         ]

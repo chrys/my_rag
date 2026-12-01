@@ -47,13 +47,13 @@ def test_dashboard_parameters_renders_decisions_panel_for_postgres_admin_only(cl
     assert resp_gfs.status_code == 200
     assert b'name="chunk_quality_threshold"' not in resp_gfs.content
 
-    # Non-admin project owner sees read-only status without editable toggle inputs
+    # Regular project owner also sees editable toggle inputs
     client.force_login(regular_user)
     resp_regular = client.get(f"/rag/projects/{pg_project.project_id}/parameters/")
     assert resp_regular.status_code == 200
     assert b"Gemini Decisions API" in resp_regular.content
-    assert b'name="decisions_section_present"' not in resp_regular.content
-    assert b"administrator" in resp_regular.content.lower()
+    assert b'name="decisions_section_present"' in resp_regular.content
+    assert b'name="is_enabled"' in resp_regular.content
 
 
 @pytest.mark.django_db
@@ -119,10 +119,10 @@ def test_dashboard_parameters_saves_decision_config_fields_for_admin(client):
 
 
 @pytest.mark.django_db
-def test_dashboard_parameters_non_admin_cannot_toggle_decision_config(client):
-    """RED: Non-admin POST to Parameters cannot mutate ProjectDecisionConfig even when spoofing form fields."""
+def test_dashboard_parameters_owner_can_toggle_decision_config_and_non_owner_cannot(client):
+    """Regular project owner can toggle ProjectDecisionConfig; unrelated non-owner is denied."""
     owner = User.objects.create_user(username="pg_nonadmin_owner", password="password123")
-    client.force_login(owner)
+    other_user = User.objects.create_user(username="pg_other_user", password="password123")
 
     project = Project.objects.create(
         project_id="postgres_ui_nonadmin",
@@ -131,6 +131,22 @@ def test_dashboard_parameters_non_admin_cannot_toggle_decision_config(client):
         storage_type="postgres",
     )
 
+    # Non-owner cannot mutate
+    client.force_login(other_user)
+    resp_other = client.post(
+        f"/rag/projects/{project.project_id}/parameters/",
+        {
+            "display_name": "Hijacked",
+            "llm_model": "gemini/gemini-2.5-flash-lite",
+            "response_mode": "compact",
+            "decisions_section_present": "1",
+        },
+        HTTP_HX_REQUEST="true",
+    )
+    assert resp_other.status_code in (403, 404)
+
+    # Owner can disable Decisions API
+    client.force_login(owner)
     resp = client.post(
         f"/rag/projects/{project.project_id}/parameters/",
         {
@@ -139,7 +155,8 @@ def test_dashboard_parameters_non_admin_cannot_toggle_decision_config(client):
             "response_mode": "compact",
             "is_active": "on",
             "decisions_section_present": "1",
-            "chunk_quality_threshold": "0.1",
+            # is_enabled omitted -> False
+            "chunk_quality_threshold": "1.9",
         },
         HTTP_HX_REQUEST="true",
     )
@@ -149,8 +166,8 @@ def test_dashboard_parameters_non_admin_cannot_toggle_decision_config(client):
     assert project.display_name == "PG NonAdmin Updated"
 
     config = ProjectDecisionConfig.objects.get(project=project)
-    assert config.is_enabled is True
-    assert config.chunk_quality_threshold == pytest.approx(2.2)
+    assert config.is_enabled is False
+    assert config.chunk_quality_threshold == pytest.approx(1.9)
 
 
 @pytest.mark.django_db

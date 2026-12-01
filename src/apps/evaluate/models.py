@@ -1,5 +1,7 @@
 import uuid
+from django.contrib.auth.models import User
 from django.db import models
+from src.apps.chat.models import ChatFeedback
 from src.apps.projects.models import Project
 from src.apps.documents.models import Document
 
@@ -335,4 +337,375 @@ class LocalLLMResultMetric(models.Model):
 
     def __str__(self) -> str:
         return f"Metric [{self.model_name}]: {self.question[:40]} (Score: {self.overall_score:.1f}/10)"
+
+
+# ==============================================================================
+# Unified Evaluation & Feedback-Driven Continuous Improvement Models (Sprint Nov2)
+# ==============================================================================
+
+
+class EvalDataset(models.Model):
+    """Named, project-scoped evaluation dataset collection."""
+
+    DATASET_TYPES = [
+        ("RETRIEVAL", "Retrieval Benchmark"),
+        ("GOLDEN_QA", "Golden QA"),
+        ("ADVERSARIAL_ABSTENTION", "Adversarial & Abstention"),
+        ("REGRESSION", "Regression Suite"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    project = models.ForeignKey(
+        Project,
+        on_delete=models.CASCADE,
+        related_name="eval_datasets",
+        help_text="The project this evaluation dataset belongs to",
+    )
+    name = models.CharField(max_length=255, help_text="Human-friendly dataset name")
+    dataset_type = models.CharField(
+        max_length=32,
+        choices=DATASET_TYPES,
+        default="GOLDEN_QA",
+        db_index=True,
+        help_text="Evaluation suite category",
+    )
+    description = models.TextField(blank=True, default="", help_text="Optional notes on dataset scope")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["project", "dataset_type"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.name} ({self.dataset_type})"
+
+
+class EvalCase(models.Model):
+    """Unified evaluation test case belonging to an EvalDataset."""
+
+    BEHAVIOR_CHOICES = [
+        ("ANSWER", "Answer"),
+        ("ABSTAIN", "Abstain"),
+        ("REFUSE", "Refuse"),
+    ]
+    SOURCE_CHOICES = [
+        ("MANUAL", "Manual"),
+        ("CSV_UPLOAD", "CSV Upload"),
+        ("FAQ_PARAPHRASED", "FAQ Paraphrased"),
+        ("PROD_FEEDBACK", "Production Feedback"),
+        ("SYNTHETIC", "Synthetic"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    dataset = models.ForeignKey(
+        EvalDataset,
+        on_delete=models.CASCADE,
+        related_name="cases",
+        help_text="Parent dataset containing this test case",
+    )
+    question = models.TextField(help_text="Evaluation query or adversarial probe")
+    ground_truth = models.TextField(blank=True, default="", help_text="Optional gold-standard reference answer")
+    expected_document_names = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Expected document names for retrieval benchmarking",
+    )
+    expected_chunk_ids = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Optional expected vector chunk IDs for retrieval benchmarking",
+    )
+    expected_behavior = models.CharField(
+        max_length=16,
+        choices=BEHAVIOR_CHOICES,
+        default="ANSWER",
+        help_text="Expected system behavior (ANSWER, ABSTAIN, or REFUSE)",
+    )
+    source = models.CharField(
+        max_length=24,
+        choices=SOURCE_CHOICES,
+        default="MANUAL",
+        help_text="Acquisition source of the test case",
+    )
+    origin_feedback = models.ForeignKey(
+        ChatFeedback,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="promoted_eval_cases",
+        help_text="Originating ChatFeedback record when promoted from production feedback",
+    )
+    is_active = models.BooleanField(default=True, help_text="Whether this case is included in runs")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at"]
+        indexes = [
+            models.Index(fields=["dataset", "is_active"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"[{self.expected_behavior}] {self.question[:50]}"
+
+
+class EvalRun(models.Model):
+    """Unified evaluation run with immutable config snapshot and DB-persisted progress."""
+
+    EVAL_TYPES = [
+        ("RETRIEVAL", "Retrieval Only"),
+        ("GOLDEN_QA", "Golden QA"),
+        ("ADVERSARIAL_ABSTENTION", "Adversarial & Abstention"),
+        ("REGRESSION", "Regression Suite"),
+    ]
+    STATUS_CHOICES = [
+        ("PENDING", "Pending"),
+        ("RUNNING", "Running"),
+        ("SUCCESS", "Success"),
+        ("FAILED", "Failed"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    project = models.ForeignKey(
+        Project,
+        on_delete=models.CASCADE,
+        related_name="eval_runs",
+        help_text="Project evaluated by this run",
+    )
+    dataset = models.ForeignKey(
+        EvalDataset,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="runs",
+        help_text="Target dataset evaluated in this run",
+    )
+    eval_type = models.CharField(
+        max_length=32,
+        choices=EVAL_TYPES,
+        default="GOLDEN_QA",
+        db_index=True,
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default="PENDING",
+        db_index=True,
+    )
+    total_cases = models.IntegerField(default=0)
+    processed_cases = models.IntegerField(default=0)
+    current_stage = models.CharField(max_length=255, blank=True, default="")
+    error_message = models.TextField(blank=True, default="")
+    config_snapshot = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Snapshot of llm_model, response_mode, use_hyde, decisions_enabled, prompt hash, and top_k",
+    )
+    summary_metrics = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Aggregated KPI summary for fast scorecard rendering and run-over-run diffing",
+    )
+    triggered_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="triggered_eval_runs",
+    )
+    started_at = models.DateTimeField(auto_now_add=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-started_at"]
+        indexes = [
+            models.Index(fields=["project", "-started_at"]),
+            models.Index(fields=["project", "eval_type", "status"]),
+        ]
+
+    @property
+    def progress_pct(self) -> int:
+        if not self.total_cases:
+            return 100 if self.status == "SUCCESS" else 0
+        return min(100, int(round((self.processed_cases / self.total_cases) * 100)))
+
+    def __str__(self) -> str:
+        return f"{self.eval_type} Run {str(self.id)[:8]} ({self.status})"
+
+
+class EvalResult(models.Model):
+    """Per-case evaluation outcome for an EvalRun."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    run = models.ForeignKey(
+        EvalRun,
+        on_delete=models.CASCADE,
+        related_name="results",
+    )
+    case = models.ForeignKey(
+        EvalCase,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="results",
+    )
+    generated_answer = models.TextField(blank=True, default="")
+    retrieved_contexts = models.JSONField(default=list, blank=True)
+    hit_at_k = models.FloatField(null=True, blank=True)
+    recall_at_k = models.FloatField(null=True, blank=True)
+    reciprocal_rank = models.FloatField(null=True, blank=True)
+    faithfulness = models.FloatField(null=True, blank=True)
+    answer_correctness = models.FloatField(null=True, blank=True)
+    context_recall = models.FloatField(null=True, blank=True)
+    abstained = models.BooleanField(null=True, blank=True)
+    passed = models.BooleanField(default=False)
+    regressed = models.BooleanField(default=False)
+    judge_rationale = models.TextField(blank=True, default="")
+    latency_ms = models.IntegerField(default=0)
+    error_message = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at"]
+        indexes = [
+            models.Index(fields=["run", "passed"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"Result ({'PASS' if self.passed else 'FAIL'}) for run {str(self.run_id)[:8]}"
+
+
+class FeedbackTriage(models.Model):
+    """Automated root-cause triage & HITL review queue item for thumbs-down ChatFeedback."""
+
+    TRIAGE_STATUS_CHOICES = [
+        ("PENDING", "Pending Triage"),
+        ("TRIAGED", "Triaged (Awaiting Review)"),
+        ("TRIAGE_FAILED", "Triage Failed (Manual Review)"),
+        ("APPROVED", "Approved & Ingested"),
+        ("DISMISSED", "Dismissed"),
+    ]
+    CATEGORY_CHOICES = [
+        ("UNCLASSIFIED", "Unclassified"),
+        ("KNOWLEDGE_GAP", "Knowledge Gap"),
+        ("RETRIEVAL_MISS", "Retrieval Miss"),
+        ("GROUNDEDNESS_HALLUCINATION", "Groundedness / Hallucination"),
+        ("FALSE_ALARM", "False Alarm"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    project = models.ForeignKey(
+        Project,
+        on_delete=models.CASCADE,
+        related_name="feedback_triages",
+    )
+    feedback = models.OneToOneField(
+        ChatFeedback,
+        on_delete=models.CASCADE,
+        related_name="triage_record",
+    )
+    trace_id = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    triage_status = models.CharField(
+        max_length=24,
+        choices=TRIAGE_STATUS_CHOICES,
+        default="PENDING",
+        db_index=True,
+    )
+    category = models.CharField(
+        max_length=32,
+        choices=CATEGORY_CHOICES,
+        default="UNCLASSIFIED",
+        db_index=True,
+    )
+    confidence = models.FloatField(default=0.0)
+    rationale = models.TextField(blank=True, default="")
+    retrieved_chunks_snapshot = models.JSONField(default=list, blank=True)
+    decision_spans_snapshot = models.JSONField(default=list, blank=True)
+    trace_latency_ms = models.IntegerField(default=0)
+    reviewed_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="reviewed_feedback_triages",
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["project", "triage_status"]),
+            models.Index(fields=["project", "category"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"Triage [{self.category} / {self.triage_status}] for {self.project.project_id}"
+
+
+class VerifiedCorrection(models.Model):
+    """Human-approved Q&A correction ingested into verified_corrections.md and promoted to REGRESSION."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    project = models.ForeignKey(
+        Project,
+        on_delete=models.CASCADE,
+        related_name="verified_corrections",
+    )
+    triage = models.ForeignKey(
+        FeedbackTriage,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="corrections",
+    )
+    feedback = models.ForeignKey(
+        ChatFeedback,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="verified_corrections",
+    )
+    document = models.ForeignKey(
+        Document,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="verified_corrections",
+        help_text="Linked verified_corrections.md Document record",
+    )
+    regression_case = models.ForeignKey(
+        EvalCase,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="verified_corrections",
+        help_text="Promoted REGRESSION EvalCase",
+    )
+    question = models.TextField()
+    rag_answer = models.TextField(blank=True, default="")
+    right_answer = models.TextField()
+    approved_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="approved_corrections",
+    )
+    is_active = models.BooleanField(default=True, db_index=True)
+    approved_at = models.DateTimeField(auto_now_add=True)
+    rolled_back_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-approved_at"]
+        indexes = [
+            models.Index(fields=["project", "is_active"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"Correction ({'ACTIVE' if self.is_active else 'ROLLED_BACK'}): {self.question[:50]}"
 

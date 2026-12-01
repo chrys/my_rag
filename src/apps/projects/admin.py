@@ -138,6 +138,9 @@ class ProjectAdminForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        for fname in ("thumbs_down_spike_threshold", "thumbs_down_min_daily_votes"):
+            if fname in self.fields:
+                self.fields[fname].required = False
         if self.instance and self.instance.pk:
             prompt_obj = SystemPrompt.objects.filter(project=self.instance).first()
             if prompt_obj:
@@ -153,7 +156,7 @@ class ProjectAdminForm(forms.ModelForm):
             # Check if project already has indexed sources
             has_sources = (self.instance.document_count > 0) or self.instance.documents.exists()
             if has_sources:
-                locked_fields = ['embedding_model', 'document_parsing']
+                locked_fields = ['embedding_model']
                 for field_name in locked_fields:
                     if field_name in self.fields:
                         self.fields[field_name].disabled = True
@@ -163,10 +166,13 @@ class ProjectAdminForm(forms.ModelForm):
 
     def clean(self):
         cleaned_data = super().clean()
+        if cleaned_data.get("thumbs_down_spike_threshold") is None:
+            cleaned_data["thumbs_down_spike_threshold"] = getattr(self.instance, "thumbs_down_spike_threshold", 20.0)
+        if cleaned_data.get("thumbs_down_min_daily_votes") is None:
+            cleaned_data["thumbs_down_min_daily_votes"] = getattr(self.instance, "thumbs_down_min_daily_votes", 5)
         storage_type = cleaned_data.get('storage_type')
         if storage_type == 'google':
             cleaned_data['use_hyde'] = False
-            cleaned_data['synthesizer'] = False
             cleaned_data['response_mode'] = 'compact'
             cleaned_data['embedding_model'] = 'models/gemini-embedding-001'
 
@@ -247,11 +253,11 @@ class ProjectAdmin(ModelAdmin):
                     "use_hyde",
                     "description",
                     "is_active",
-                    "synthesizer",
-                    "document_parsing",
                     "embedding_model",
                     "llm_model",
                     "disable_thinking",
+                    "thumbs_down_spike_threshold",
+                    "thumbs_down_min_daily_votes",
                 ),
             },
         ),

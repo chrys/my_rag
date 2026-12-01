@@ -1,0 +1,11 @@
+<div hx-get="{% url 'evaluate:unified_run_status' run.id %}"
+     hx-trigger="every 2s"
+     hx-swap="outerHTML"
+     style="padding: 0.85rem 1rem; border: 1px solid var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius);">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.4rem;">
+        <strong>⏳ Running {{ run.eval_type }} Evaluation...</strong>
+        <span>{{ run.processed_cases }}/{{ run.total_cases }} ({{ run.progress_pct }}%)</span>
+    </div>
+    <progress value="{{ run.progress_pct }}" max="100" style="margin-bottom: 0.3rem;"></progress>
+    <small style="color: var(--pico-muted-color);">{{ run.current_stage|default:"Queued..." }}</small>
+</div>

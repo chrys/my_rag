@@ -1,0 +1,134 @@
+<div>
+    {% if eval_notice %}
+    <div style="padding: 0.65rem 1rem; background: #dcfce7; color: #166534; border-radius: var(--pico-border-radius); margin-bottom: 1rem; font-size: 0.85rem;">
+        ✅ {{ eval_notice }}
+    </div>
+    {% endif %}
+    {% if eval_error %}
+    <div style="padding: 0.65rem 1rem; background: #fee2e2; color: #991b1b; border-radius: var(--pico-border-radius); margin-bottom: 1rem; font-size: 0.85rem;">
+        ❌ {{ eval_error }}
+    </div>
+    {% endif %}
+
+    {% if latest_run and latest_run.summary_metrics %}
+    <div class="grid" style="margin-bottom: 1.25rem;">
+        <div style="background: var(--pico-card-background-color); border: 1px solid var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius); padding: 0.9rem;">
+            <small style="color: var(--pico-muted-color); text-transform: uppercase;">Latest Pass Rate</small>
+            <h3 style="margin: 0.25rem 0;">{{ latest_run.summary_metrics.pass_rate_pct|default:0 }}%</h3>
+            <small>{{ latest_run.eval_type }} ({{ latest_run.summary_metrics.passed_count|default:0 }}/{{ latest_run.summary_metrics.total_cases|default:0 }})</small>
+        </div>
+        {% if latest_run.summary_metrics.hit_rate_at_k is not None %}
+        <div style="background: var(--pico-card-background-color); border: 1px solid var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius); padding: 0.9rem;">
+            <small style="color: var(--pico-muted-color); text-transform: uppercase;">Hit Rate@K / MRR@K</small>
+            <h3 style="margin: 0.25rem 0;">{{ latest_run.summary_metrics.hit_rate_at_k }} / {{ latest_run.summary_metrics.mrr_at_k }}</h3>
+            <small>Recall@K: {{ latest_run.summary_metrics.recall_at_k }}</small>
+        </div>
+        {% endif %}
+        {% if latest_run.summary_metrics.avg_faithfulness is not None %}
+        <div style="background: var(--pico-card-background-color); border: 1px solid var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius); padding: 0.9rem;">
+            <small style="color: var(--pico-muted-color); text-transform: uppercase;">Faithfulness / Correctness</small>
+            <h3 style="margin: 0.25rem 0;">{{ latest_run.summary_metrics.avg_faithfulness|default:"—" }} / {{ latest_run.summary_metrics.avg_answer_correctness|default:"—" }}</h3>
+            <small>Context Recall: {{ latest_run.summary_metrics.avg_context_recall|default:"—" }}</small>
+        </div>
+        {% endif %}
+        {% if latest_run.summary_metrics.abstention_accuracy_pct is not None %}
+        <div style="background: var(--pico-card-background-color); border: 1px solid var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius); padding: 0.9rem;">
+            <small style="color: var(--pico-muted-color); text-transform: uppercase;">Abstention Accuracy</small>
+            <h3 style="margin: 0.25rem 0;">{{ latest_run.summary_metrics.abstention_accuracy_pct }}%</h3>
+            <small>Hallucination: {{ latest_run.summary_metrics.hallucination_rate_pct }}% | False Refusal: {{ latest_run.summary_metrics.false_refusal_rate_pct }}%</small>
+        </div>
+        {% endif %}
+    </div>
+    {% endif %}
+
+    <!-- Compare Two Runs (Regression Gate Diff) -->
+    {% if runs|length >= 2 %}
+    <details style="margin-bottom: 1rem;">
+        <summary style="cursor: pointer; font-weight: 600; font-size: 0.9rem;">🔀 Compare Two Evaluation Runs (Side-by-Side Diff)</summary>
+        <form hx-get="{% url 'evaluate:unified_run_diff' current_project.project_id %}"
+              hx-target="#eval-run-drilldown"
+              hx-swap="innerHTML"
+              style="margin-top: 0.75rem;">
+            <div class="grid">
+                <div>
+                    <label style="font-size: 0.8rem;">Baseline Run
+                        <select name="baseline_id">
+                            {% for r in runs %}
+                            <option value="{{ r.id }}">{{ r.eval_type }} — {{ r.started_at|date:"Y-m-d H:i" }} ({{ r.status }})</option>
+                            {% endfor %}
+                        </select>
+                    </label>
+                </div>
+                <div>
+                    <label style="font-size: 0.8rem;">Candidate Run
+                        <select name="candidate_id">
+                            {% for r in runs %}
+                            <option value="{{ r.id }}" {% if forloop.first %}selected{% endif %}>{{ r.eval_type }} — {{ r.started_at|date:"Y-m-d H:i" }} ({{ r.status }})</option>
+                            {% endfor %}
+                        </select>
+                    </label>
+                </div>
+                <div style="display: flex; align-items: end; padding-bottom: 1rem;">
+                    <button type="submit" class="outline primary" style="margin: 0; width: 100%;">Compare Runs</button>
+                </div>
+            </div>
+        </form>
+    </details>
+    {% endif %}
+
+    <div id="eval-run-drilldown" style="margin-bottom: 1.25rem;"></div>
+
+    <h4 style="margin-bottom: 0.5rem;">Run History</h4>
+    {% if runs %}
+    <div style="overflow-x: auto;">
+        <table>
+            <thead>
+                <tr>
+                    <th>Started</th>
+                    <th>Suite</th>
+                    <th>Dataset</th>
+                    <th>Status</th>
+                    <th>Progress</th>
+                    <th>Pass Rate</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for r in runs %}
+                <tr>
+                    <td style="font-size: 0.82rem;">{{ r.started_at|date:"Y-m-d H:i" }}</td>
+                    <td><span class="badge badge-secondary">{{ r.eval_type }}</span></td>
+                    <td style="font-size: 0.85rem;">{{ r.dataset.name|default:"—" }}</td>
+                    <td>
+                        {% if r.status == 'SUCCESS' %}
+                            <span class="badge badge-success">SUCCESS</span>
+                        {% elif r.status == 'FAILED' %}
+                            <span class="badge badge-danger">FAILED</span>
+                        {% else %}
+                            <span class="badge badge-primary">{{ r.status }}</span>
+                        {% endif %}
+                    </td>
+                    <td style="font-size: 0.82rem;">{{ r.processed_cases }}/{{ r.total_cases }}</td>
+                    <td style="font-size: 0.85rem;">{{ r.summary_metrics.pass_rate_pct|default:"—" }}{% if r.summary_metrics.pass_rate_pct is not None %}%{% endif %}</td>
+                    <td style="display: flex; gap: 0.35rem;">
+                        <button type="button" class="outline secondary" style="padding: 0.25rem 0.55rem; font-size: 0.78rem; margin: 0;"
+                                hx-get="{% url 'evaluate:unified_run_detail' r.id %}"
+                                hx-target="#eval-run-drilldown"
+                                hx-swap="innerHTML">
+                            Inspect
+                        </button>
+                        <a href="{% url 'evaluate:unified_run_export_csv' r.id %}" class="outline secondary" style="padding: 0.25rem 0.55rem; font-size: 0.78rem; text-decoration: none;">
+                            CSV
+                        </a>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p style="color: var(--pico-muted-color); font-size: 0.9rem;">
+        No unified evaluation runs yet. Open <strong>Datasets</strong> to create or import a suite and trigger a run.
+    </p>
+    {% endif %}
+</div>

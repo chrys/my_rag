@@ -175,3 +175,46 @@ def test_client_empty_questions_returns_empty_result():
 
     assert result.answers == {}
     assert result.error == ""
+
+
+def test_client_coerces_dict_input_and_legacy_question_keys_to_genai_schema():
+    """Dict inputs and legacy prompt/choices keys are coerced into valid google-genai Decisions schemas."""
+    from google.genai._gaos import utils
+    from google.genai._gaos.types.decisions import createdecisionrequest as req_types, question as q_types
+    from typing import Dict
+
+    mock_genai_client = MagicMock()
+    mock_genai_client.decisions.create.return_value = SimpleNamespace(
+        answers={
+            "faithfulness": SimpleNamespace(
+                type="choice",
+                choice="grounded",
+                confidence=0.95,
+                probabilities={"grounded": 0.95, "hallucinated": 0.05},
+            )
+        }
+    )
+
+    with patch("src.apps.decisions.client.genai") as mock_genai:
+        mock_genai.Client.return_value = mock_genai_client
+        client = DecisionsAPIClient(api_key="test-key")
+        res = client.create_decision(
+            input_data={"question": "Q?", "context": "Doc", "answer": "A"},
+            questions={
+                "faithfulness": {
+                    "type": "choice",
+                    "prompt": "Grounded?",
+                    "choices": {"grounded": "Yes", "hallucinated": "No"},
+                }
+            },
+        )
+
+    assert res.error == ""
+    assert res.answers["faithfulness"].choice == "grounded"
+    sent_kwargs = mock_genai_client.decisions.create.call_args.kwargs
+    assert isinstance(sent_kwargs["input"], str)
+    assert "[QUESTION]\nQ?" in sent_kwargs["input"]
+    validated_input = utils.get_pydantic_model(sent_kwargs["input"], req_types.Input)
+    validated_qs = utils.get_pydantic_model(sent_kwargs["questions"], Dict[str, q_types.Question])
+    assert isinstance(validated_input, str)
+    assert validated_qs["faithfulness"].instructions == "Grounded?"

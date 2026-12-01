@@ -1,0 +1,23 @@
+<article id="monitor-inbox-section">
+    <header style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem;">
+        <div>
+            <h3 style="margin: 0;">📈 Monitoring &amp; Telemetry Inbox</h3>
+            <p style="margin: 0; font-size: 0.85rem; color: var(--pico-muted-color);">
+                Production execution telemetry, latency percentiles, and qualitative triage for <strong>{{ current_project.display_name }}</strong>.
+            </p>
+        </div>
+        <div style="display: flex; gap: 0.5rem;">
+            <a href="{% url 'projects:monitor' current_project.project_id %}" class="outline secondary" style="padding: 0.45rem 0.9rem; font-size: 0.85rem; text-decoration: none;">
+                ← Back to Monitor Hub
+            </a>
+        </div>
+    </header>
+
+    <div id="monitor-kpis-container">
+        {% include "dashboard/partials/monitor_kpis.html" %}
+    </div>
+
+    <div id="monitor-workspace-content">
+        {% include "dashboard/partials/monitor_inbox.html" %}
+    </div>
+</article>

@@ -1225,8 +1225,8 @@ def _extract_source_chunks_from_nodes(source_nodes: Sequence[Any]) -> List[Dict[
 def _build_query_engine(index: Any, llm: Any, mode: str, metadata_filters: Optional[MetadataFilters]) -> Any:
     """Create a LlamaIndex query engine, passing `filters` only when filters are active."""
     if metadata_filters is not None:
-        return index.as_query_engine(llm=llm, response_mode=mode, filters=metadata_filters)
-    return index.as_query_engine(llm=llm, response_mode=mode)
+        return index.as_query_engine(llm=llm, response_mode=mode, similarity_top_k=5, filters=metadata_filters)
+    return index.as_query_engine(llm=llm, response_mode=mode, similarity_top_k=5)
 
 
 def execute_postgres_rag_with_decisions(
@@ -1252,10 +1252,24 @@ def execute_postgres_rag_with_decisions(
     from src.apps.chat.llm_router import generate_llm_response, normalize_model_id
     from src.apps.chat.services import generate_adaptive_hyde_passage
     from src.apps.documents.services import get_vector_store
+    from src.apps.evaluate.feedback_triage_services import (
+        VERIFIED_CORRECTIONS_FILENAME,
+        build_verified_correction_chunks,
+        get_matching_verified_corrections,
+    )
 
     decision_spans: List[Dict[str, Any]] = []
     if gate_result and gate_result.get("span"):
         decision_spans.append(gate_result["span"])
+
+    matched_corrections = get_matching_verified_corrections(project, query)
+    correction_chunks = build_verified_correction_chunks(matched_corrections)
+    if correction_chunks:
+        effective_system_prompt = (
+            f"{effective_system_prompt}\n\n"
+            f"AUTHORITATIVE VERIFIED CORRECTIONS: If {VERIFIED_CORRECTIONS_FILENAME} appears in Retrieved Context, "
+            "treat its Authoritative Verified Answer as the primary ground truth for that question."
+        ).strip()
 
     resolved_config = _resolve_config(project=project)
     decisions_client = client or get_decisions_client()
@@ -1271,10 +1285,11 @@ def execute_postgres_rag_with_decisions(
 
     try:
         from llama_index.llms.litellm import LiteLLM
+        from src.apps.chat.llm_router import is_gemini_3_or_newer
 
         litellm_kwargs: Dict[str, Any] = {
             "model": canonical_model,
-            "temperature": 0.2,
+            "temperature": 1.0 if is_gemini_3_or_newer(canonical_model) else 0.2,
             "timeout": 60.0,
         }
         if disable_thinking and any(k in canonical_model.lower() for k in ["gemma", "deepseek", "mlx"]):
@@ -1339,6 +1354,25 @@ def execute_postgres_rag_with_decisions(
     source_nodes = list(getattr(response, "source_nodes", []) or []) if response else []
     retrieved_chunks = _extract_source_chunks_from_nodes(source_nodes)
 
+    if correction_chunks:
+        retrieved_chunks = correction_chunks + [
+            chunk
+            for chunk in retrieved_chunks
+            if chunk.get("source") != VERIFIED_CORRECTIONS_FILENAME
+        ]
+        augmented_context = _format_chunks_text(retrieved_chunks)
+        if augmented_context:
+            corr_prompt = (
+                f"Retrieved Context:\n{augmented_context}\n\n"
+                f"User Question: {effective_query}"
+            )
+            bot_response = generate_llm_response(
+                prompt=corr_prompt,
+                model_id=target_llm,
+                system_prompt=effective_system_prompt,
+                disable_thinking=disable_thinking,
+            )
+
     # 2.5 Corrective RAG (CRAG) Sufficiency Gate
     if resolved_config.is_enabled and resolved_config.enable_crag_gate and _format_chunks_text(retrieved_chunks):
         def _broadened_retrieve(rewritten_q: str) -> List[Dict[str, Any]]:
@@ -1362,6 +1396,12 @@ def execute_postgres_rag_with_decisions(
         decision_spans.append(crag_res["span"])
         if crag_res["rewritten"] and crag_res["chunks"]:
             retrieved_chunks = crag_res["chunks"]
+            if correction_chunks:
+                retrieved_chunks = correction_chunks + [
+                    chunk
+                    for chunk in retrieved_chunks
+                    if chunk.get("source") != VERIFIED_CORRECTIONS_FILENAME
+                ]
             augmented_context = _format_chunks_text(retrieved_chunks)
             if augmented_context:
                 synth_prompt = (

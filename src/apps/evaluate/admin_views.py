@@ -9,7 +9,7 @@ from django.views import View
 from django.views.generic import TemplateView
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from django.http import HttpResponse, HttpResponseBadRequest
+from django.http import Http404, HttpResponse, HttpResponseBadRequest
 from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
 from src.apps.chat.admin_views import AdminViewMixin
@@ -59,12 +59,18 @@ class EvaluationWorkflowView(AdminViewMixin, TemplateView):
             The updated context dict containing projects_data.
         """
         context = super().get_context_data(**kwargs)
+        from src.apps.evaluate.models import EvalDataset, EvalRun, FeedbackTriage
         projects_qs = Project.objects.filter(is_active=True)
         projects_data = []
 
         for project in projects_qs:
             qa_count = EvaluationDataset.objects.filter(project=project).count()
             latest_run = EvaluationRun.objects.filter(project=project).order_by("-started_at").first()
+            unified_dataset_count = EvalDataset.objects.filter(project=project).count()
+            latest_unified_run = EvalRun.objects.filter(project=project).order_by("-started_at").first()
+            pending_triage_count = FeedbackTriage.objects.filter(
+                project=project, triage_status__in=["PENDING", "TRIAGED", "TRIAGE_FAILED"]
+            ).count()
             
             avg_metrics = {}
             if latest_run and latest_run.status == "SUCCESS":
@@ -81,7 +87,10 @@ class EvaluationWorkflowView(AdminViewMixin, TemplateView):
                 "project": project,
                 "qa_count": qa_count,
                 "latest_run": latest_run,
-                "avg_metrics": avg_metrics
+                "avg_metrics": avg_metrics,
+                "unified_dataset_count": unified_dataset_count,
+                "latest_unified_run": latest_unified_run,
+                "pending_triage_count": pending_triage_count,
             })
 
         context["projects"] = projects_qs
@@ -158,7 +167,7 @@ class QaSetupWorkflowView(AdminViewMixin, TemplateView):
                 return HttpResponseBadRequest("No CSV file uploaded.")
 
             try:
-                data_set = csv_file.read().decode("utf-8")
+                data_set = csv_file.read().decode("utf-8-sig")
                 io_string = io.StringIO(data_set)
                 reader = csv.DictReader(io_string)
 
@@ -235,33 +244,28 @@ class RunEvaluationView(AdminViewMixin, View):
         if not project_id or not document_id:
             return HttpResponse('<div class="p-4 bg-red-50 text-red-700 rounded-md border border-red-100">Error: Missing project or document configuration.</div>')
 
-        from django.db import transaction
-        from django.db.utils import OperationalError
         try:
-            with transaction.atomic():
-                project = Project.objects.select_for_update(nowait=True).get(project_id=project_id)
-
-                from src.apps.documents.models import Document
-                try:
-                    document = Document.objects.get(project=project, id=document_id)
-                except (Document.DoesNotExist, ValueError):
-                    document = get_object_or_404(Document, project=project, document_name=document_id)
-
-                from src.apps.evaluate.eval_services import SyntheticQAEvaluator
-                evaluator = SyntheticQAEvaluator(project.project_id)
-                results = evaluator.evaluate_retrieval_recall(document.document_name)
-
-                context = {
-                    "results": results,
-                    "project": project,
-                    "document": document,
-                    "url_prefix": "/rag",
-                }
-                return render(request, "admin/evaluation_scorecard.html", context)
-        except OperationalError:
-            return HttpResponse('<div class="p-4 bg-red-50 text-red-700 rounded-md border border-red-100">Error: Evaluation is already running for this project.</div>')
+            project = Project.objects.get(project_id=project_id)
         except Project.DoesNotExist:
             raise Http404("No Project matches the given query.")
+
+        from src.apps.documents.models import Document
+        try:
+            document = Document.objects.get(project=project, id=document_id)
+        except (Document.DoesNotExist, ValueError):
+            document = get_object_or_404(Document, project=project, document_name=document_id)
+
+        from src.apps.evaluate.eval_services import SyntheticQAEvaluator
+        evaluator = SyntheticQAEvaluator(project.project_id)
+        results = evaluator.evaluate_retrieval_recall(document.document_name)
+
+        context = {
+            "results": results,
+            "project": project,
+            "document": document,
+            "url_prefix": "/rag",
+        }
+        return render(request, "admin/evaluation_scorecard.html", context)
 
 
 def get_manual_workspace_context(run: ManualEvaluationRun) -> dict:
@@ -318,7 +322,7 @@ class CreateManualEvaluationRunView(AdminViewMixin, View):
                 return HttpResponse('<div class="p-4 bg-red-50 text-red-700 rounded-lg">✗ No CSV file uploaded.</div>', status=400)
 
             try:
-                data_set = csv_file.read().decode("utf-8")
+                data_set = csv_file.read().decode("utf-8-sig")
                 io_string = io.StringIO(data_set)
                 reader = csv.DictReader(io_string)
 

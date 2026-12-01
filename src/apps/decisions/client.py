@@ -93,6 +93,33 @@ def _normalize_answers_map(raw_answers: Any) -> Dict[str, DecisionAnswer]:
     return {str(qid): _normalize_answer(ans) for qid, ans in raw_answers.items()}
 
 
+def _coerce_decision_input(input_data: Any) -> Any:
+    """Coerce plain key-value dicts (without a Content `type` discriminator) into structured text."""
+    if isinstance(input_data, dict) and "type" not in input_data:
+        parts = []
+        for key, val in input_data.items():
+            rendered = ", ".join(str(v) for v in val) if isinstance(val, (list, tuple)) else str(val)
+            parts.append(f"[{str(key).upper()}]\n{rendered}")
+        return "\n\n".join(parts)
+    return input_data
+
+
+def _coerce_decision_questions(questions: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize legacy `prompt`/`choices` keys to `instructions`/`criteria` expected by `google-genai`."""
+    normalized: Dict[str, Any] = {}
+    for qid, q in questions.items():
+        if not isinstance(q, dict):
+            normalized[qid] = q
+            continue
+        item = dict(q)
+        if "prompt" in item and "instructions" not in item:
+            item["instructions"] = item.pop("prompt")
+        if "choices" in item and "criteria" not in item:
+            item["criteria"] = item.pop("choices")
+        normalized[qid] = item
+    return normalized
+
+
 class DecisionsAPIClient:
     """Wrapper around `gemini-decision-1` supporting SDK and v1beta REST transports."""
 
@@ -182,9 +209,11 @@ class DecisionsAPIClient:
             )
 
         started_at = time.perf_counter()
+        norm_input = _coerce_decision_input(input_data)
+        norm_questions = _coerce_decision_questions(questions)
         if genai is not None:
             try:
-                answers, raw = self._call_via_sdk(input_data, questions)
+                answers, raw = self._call_via_sdk(norm_input, norm_questions)
                 latency_ms = max(0, int((time.perf_counter() - started_at) * 1000))
                 return DecisionResult(
                     answers=answers,
@@ -205,7 +234,7 @@ class DecisionsAPIClient:
                 )
 
         try:
-            answers, raw = self._call_via_rest(input_data, questions)
+            answers, raw = self._call_via_rest(norm_input, norm_questions)
             latency_ms = max(0, int((time.perf_counter() - started_at) * 1000))
             return DecisionResult(
                 answers=answers,

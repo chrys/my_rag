@@ -1092,6 +1092,564 @@ paths:
               schema:
                 $ref: '#/components/schemas/EvaluationResultMetrics'
 
+  /eval-datasets/:
+    get:
+      summary: List Unified Evaluation Datasets
+      operationId: listEvalDatasets
+      tags:
+        - Evaluation
+      parameters:
+        - name: project_id
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: List of unified evaluation datasets
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EvalDataset'
+    post:
+      summary: Create Unified Evaluation Dataset
+      operationId: createEvalDataset
+      tags:
+        - Evaluation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvalDataset'
+      responses:
+        '201':
+          description: Dataset created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalDataset'
+
+  /eval-datasets/{id}/:
+    get:
+      summary: Get Unified Evaluation Dataset
+      operationId: getEvalDataset
+      tags:
+        - Evaluation
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Dataset detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalDataset'
+    delete:
+      summary: Delete Unified Evaluation Dataset
+      operationId: deleteEvalDataset
+      tags:
+        - Evaluation
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Dataset deleted
+
+  /eval-cases/:
+    get:
+      summary: List Evaluation Test Cases
+      operationId: listEvalCases
+      tags:
+        - Evaluation
+      parameters:
+        - name: dataset_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: List of cases
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EvalCase'
+    post:
+      summary: Create Evaluation Test Case
+      operationId: createEvalCase
+      tags:
+        - Evaluation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvalCase'
+      responses:
+        '201':
+          description: Case created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalCase'
+
+  /eval-cases/{id}/:
+    get:
+      summary: Get Evaluation Test Case
+      operationId: getEvalCase
+      tags:
+        - Evaluation
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Case detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalCase'
+    delete:
+      summary: Delete Evaluation Test Case
+      operationId: deleteEvalCase
+      tags:
+        - Evaluation
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Case deleted
+
+  /eval-runs/:
+    get:
+      summary: List Unified Evaluation Runs
+      operationId: listEvalRuns
+      tags:
+        - Evaluation
+      parameters:
+        - name: project_id
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: List of runs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EvalRun'
+    post:
+      summary: Trigger Unified Evaluation Run
+      operationId: createEvalRun
+      tags:
+        - Evaluation
+      parameters:
+        - name: sync
+          in: query
+          schema:
+            type: string
+            enum: ['true', 'false']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EvalRun'
+      responses:
+        '201':
+          description: Run queued or executed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalRun'
+
+  /eval-runs/{id}/:
+    get:
+      summary: Get Unified Evaluation Run
+      operationId: getEvalRun
+      tags:
+        - Evaluation
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Run status and metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalRun'
+
+  /eval-results/:
+    get:
+      summary: List Unified Evaluation Results
+      operationId: listEvalResults
+      tags:
+        - Evaluation
+      parameters:
+        - name: run_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: List of case results
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EvalResult'
+
+  /eval-results/{id}/:
+    get:
+      summary: Get Unified Evaluation Result
+      operationId: getEvalResult
+      tags:
+        - Evaluation
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Case result detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvalResult'
+
+  /eval-triage/:
+    get:
+      summary: List Thumbs-Down Feedback Triage Queue
+      operationId: listFeedbackTriage
+      tags:
+        - Evaluation
+      parameters:
+        - name: project_id
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Triage queue items
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/FeedbackTriage'
+
+  /eval-triage/{id}/approve/:
+    post:
+      summary: Approve Triage Item and Ingest Correction
+      operationId: approveFeedbackTriage
+      tags:
+        - Evaluation
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - right_answer
+              properties:
+                question:
+                  type: string
+                right_answer:
+                  type: string
+      responses:
+        '201':
+          description: Correction ingested and promoted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerifiedCorrection'
+
+  /eval-triage/{id}/dismiss/:
+    post:
+      summary: Dismiss Triage Item
+      operationId: dismissFeedbackTriage
+      tags:
+        - Evaluation
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Triage item dismissed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeedbackTriage'
+
+  /eval-corrections/:
+    get:
+      summary: List Verified Corrections
+      operationId: listVerifiedCorrections
+      tags:
+        - Evaluation
+      parameters:
+        - name: project_id
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: List of verified corrections
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/VerifiedCorrection'
+    post:
+      summary: Submit and Ingest Verified Correction
+      operationId: createVerifiedCorrection
+      tags:
+        - Evaluation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - project
+                - question
+                - right_answer
+              properties:
+                project:
+                  type: string
+                question:
+                  type: string
+                rag_answer:
+                  type: string
+                right_answer:
+                  type: string
+      responses:
+        '201':
+          description: Correction created and indexed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerifiedCorrection'
+
+  /eval-corrections/{id}/rollback/:
+    post:
+      summary: Rollback Verified Correction
+      operationId: rollbackVerifiedCorrection
+      tags:
+        - Evaluation
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Correction rolled back
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerifiedCorrection'
+
+  /eval-corrections/bulk-export/:
+    get:
+      summary: Bulk Export Triage & Corrections CSV
+      description: Download selected (or all open/active) triage items and verified corrections as a UTF-8 BOM CSV spreadsheet for bulk editing.
+      operationId: bulkExportVerifiedCorrectionsGet
+      tags:
+        - Evaluation
+      parameters:
+        - name: project_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: triage_ids
+          in: query
+          required: false
+          description: Comma-separated FeedbackTriage UUIDs to include
+          schema:
+            type: string
+        - name: correction_ids
+          in: query
+          required: false
+          description: Comma-separated VerifiedCorrection UUIDs to include
+          schema:
+            type: string
+      responses:
+        '200':
+          description: UTF-8 BOM CSV spreadsheet
+          content:
+            text/csv:
+              schema:
+                type: string
+        '400':
+          description: Missing or invalid project_id
+        '403':
+          description: Admin/project ownership required
+    post:
+      summary: Bulk Export Triage & Corrections CSV (POST)
+      description: Export large selections of triage_ids and/or correction_ids as a UTF-8 BOM CSV spreadsheet.
+      operationId: bulkExportVerifiedCorrectionsPost
+      tags:
+        - Evaluation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project_id]
+              properties:
+                project_id:
+                  type: string
+                triage_ids:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                correction_ids:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        '200':
+          description: UTF-8 BOM CSV spreadsheet
+          content:
+            text/csv:
+              schema:
+                type: string
+        '400':
+          description: Missing or invalid project_id
+        '403':
+          description: Admin/project ownership required
+
+  /eval-corrections/bulk-import/:
+    post:
+      summary: Bulk Import & Ingest Corrections
+      description: Upload an edited CSV spreadsheet (`multipart/form-data`) or JSON `items` array to approve triage items, update existing corrections, or add new corrections, promoting them to the REGRESSION suite and re-indexing `verified_corrections.md` once.
+      operationId: bulkImportVerifiedCorrections
+      tags:
+        - Evaluation
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [project_id, file]
+              properties:
+                project_id:
+                  type: string
+                file:
+                  type: string
+                  format: binary
+          application/json:
+            schema:
+              type: object
+              required: [project_id, items]
+              properties:
+                project_id:
+                  type: string
+                items:
+                  type: array
+                  items:
+                    type: object
+                    required: [question, right_answer]
+                    properties:
+                      triage_id:
+                        type: string
+                        format: uuid
+                      correction_id:
+                        type: string
+                        format: uuid
+                      question:
+                        type: string
+                      rag_answer:
+                        type: string
+                      right_answer:
+                        type: string
+      responses:
+        '200':
+          description: Bulk import summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  applied:
+                    type: integer
+                  created:
+                    type: integer
+                  updated:
+                    type: integer
+                  skipped:
+                    type: integer
+                  errors:
+                    type: array
+                    items:
+                      type: string
+                  correction_ids:
+                    type: array
+                    items:
+                      type: string
+                      format: uuid
+        '400':
+          description: Invalid project_id, missing file/items, or empty rows
+        '403':
+          description: Admin/project ownership required
+
   /keys/:
     get:
       summary: List API Keys
@@ -1880,3 +2438,192 @@ components:
           type: string
           format: date-time
           readOnly: true
+
+    EvalDataset:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        project:
+          type: integer
+        name:
+          type: string
+        dataset_type:
+          type: string
+          enum: [RETRIEVAL, GOLDEN_QA, ADVERSARIAL_ABSTENTION, REGRESSION]
+        description:
+          type: string
+        case_count:
+          type: integer
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+
+    EvalCase:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        dataset:
+          type: string
+          format: uuid
+        question:
+          type: string
+        ground_truth:
+          type: string
+        expected_document_names:
+          type: array
+          items:
+            type: string
+        expected_chunk_ids:
+          type: array
+          items:
+            type: string
+        expected_behavior:
+          type: string
+          enum: [ANSWER, ABSTAIN, REFUSE]
+        source:
+          type: string
+          enum: [MANUAL, CSV_UPLOAD, FAQ_PARAPHRASED, PROD_FEEDBACK, SYNTHETIC]
+        is_active:
+          type: boolean
+
+    EvalRun:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        project:
+          type: integer
+        dataset:
+          type: string
+          format: uuid
+          nullable: true
+        eval_type:
+          type: string
+          enum: [RETRIEVAL, GOLDEN_QA, ADVERSARIAL_ABSTENTION, REGRESSION]
+        status:
+          type: string
+          enum: [PENDING, RUNNING, SUCCESS, FAILED]
+          readOnly: true
+        total_cases:
+          type: integer
+          readOnly: true
+        processed_cases:
+          type: integer
+          readOnly: true
+        progress_pct:
+          type: integer
+          readOnly: true
+        current_stage:
+          type: string
+          readOnly: true
+        config_snapshot:
+          type: object
+        summary_metrics:
+          type: object
+          readOnly: true
+
+    EvalResult:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        run:
+          type: string
+          format: uuid
+        case:
+          type: string
+          format: uuid
+          nullable: true
+        generated_answer:
+          type: string
+        hit_at_k:
+          type: number
+          nullable: true
+        recall_at_k:
+          type: number
+          nullable: true
+        reciprocal_rank:
+          type: number
+          nullable: true
+        faithfulness:
+          type: number
+          nullable: true
+        answer_correctness:
+          type: number
+          nullable: true
+        context_recall:
+          type: number
+          nullable: true
+        abstained:
+          type: boolean
+          nullable: true
+        passed:
+          type: boolean
+        regressed:
+          type: boolean
+        judge_rationale:
+          type: string
+
+    FeedbackTriage:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        project:
+          type: integer
+        feedback:
+          type: integer
+        trace_id:
+          type: string
+        triage_status:
+          type: string
+          enum: [PENDING, TRIAGED, TRIAGE_FAILED, APPROVED, DISMISSED]
+        category:
+          type: string
+          enum: [UNCLASSIFIED, KNOWLEDGE_GAP, RETRIEVAL_MISS, GROUNDEDNESS_HALLUCINATION, FALSE_ALARM]
+        confidence:
+          type: number
+        rationale:
+          type: string
+        query:
+          type: string
+          readOnly: true
+        reply:
+          type: string
+          readOnly: true
+
+    VerifiedCorrection:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        project:
+          type: integer
+        question:
+          type: string
+        rag_answer:
+          type: string
+        right_answer:
+          type: string
+        is_active:
+          type: boolean
+        approved_at:
+          type: string
+          format: date-time

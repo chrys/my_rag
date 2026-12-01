@@ -71,6 +71,15 @@ POST /api/projects/fileSearchStores%2Ftest-google-99oic6yk10ke/prompt HTTP/1.1" 
 - `test_get_prompt_response_format` - Verify GET response format
 - `test_post_prompt_response_format` - Verify POST response format
 
+### test_evaluate_legacy_defects.py
+
+**Bugs Fixed**: 2026-11-23 (Sprint Nov2)  
+**Description**: Remediated four legacy defects in `src/apps/evaluate/`:
+1. Missing `Http404` import in `admin_views.py` causing `NameError` on missing projects.
+2. Inverted empty-allowlist guard in `_get_postgres_chunks` leaking orphaned chunks when zero documents are `INDEXED`.
+3. `utf-8` CSV decoding failing on Excel-exported UTF-8 BOM (`\ufeff`) headers in `QaSetupWorkflowView` and `CreateManualEvaluationRunView`.
+4. `select_for_update(nowait=True)` row lock held on `Project` across external LLM network calls in `RunEvaluationView`.
+
 ## Running Regression Tests
 
 ```bash

@@ -489,7 +489,7 @@ def _get_postgres_chunks(project_id: str) -> list[dict]:
                 # Skip chunks whose source document is not in the INDEXED allowlist.
                 # If indexed_names is empty (project has no indexed docs yet) we also
                 # skip every chunk so that QA generation fails gracefully.
-                if indexed_names and chunk_file not in indexed_names:
+                if not indexed_names or chunk_file not in indexed_names:
                     skipped += 1
                     logger.debug(
                         "Skipping orphaned chunk from '%s' (not in INDEXED docs)", chunk_file

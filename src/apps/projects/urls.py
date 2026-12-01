@@ -15,6 +15,7 @@ urlpatterns = [
     path('create/', views.create_project, name='create'),
     path('projects/create/', views.create_project, name='projects_create'),
     path('delete/<str:store_id>/', views.delete_project, name='delete'),
+    path('projects/<str:store_id>/delete/', views.project_delete_confirm_view, name='delete_confirm'),
     path('projects/<str:store_id>/parameters/', views.project_parameters_view, name='parameters'),
     path('projects/<str:store_id>/prompt/', views.project_prompt_view, name='prompt'),
     path('projects/<str:store_id>/api-keys-tab/', views.project_api_keys_view, name='api_keys'),

@@ -836,6 +836,13 @@ def chatbot_feedback(request):
         timestamp=parsed_timestamp
     )
 
+    if feedback.value == 'down':
+        try:
+            from src.apps.evaluate.feedback_triage_services import create_and_enqueue_triage
+            create_and_enqueue_triage(feedback, run_async=True)
+        except Exception:
+            pass
+
     return JsonResponse({
         'status': 'success',
         'feedback_id': feedback.id,

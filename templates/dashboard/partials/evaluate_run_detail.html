@@ -1,0 +1,64 @@
+<div style="border: 1px solid var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius); padding: 1rem;">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
+        <div>
+            <h4 style="margin: 0;">Run Detail: {{ run.eval_type }} ({{ run.status }})</h4>
+            <small style="color: var(--pico-muted-color);">
+                Model: <code>{{ run.config_snapshot.llm_model|default:"—" }}</code> |
+                Mode: <code>{{ run.config_snapshot.response_mode|default:"—" }}</code> |
+                Decisions: <code>{{ run.config_snapshot.decisions_enabled|yesno:"ON,OFF" }}</code> |
+                Top-K: <code>{{ run.config_snapshot.top_k|default:5 }}</code>
+            </small>
+        </div>
+        <a href="{% url 'evaluate:unified_run_export_csv' run.id %}" class="outline primary" style="padding: 0.3rem 0.7rem; font-size: 0.8rem; text-decoration: none;">⬇️ Export CSV</a>
+    </div>
+
+    {% if run.error_message %}
+    <div style="padding: 0.6rem 0.9rem; background: #fee2e2; color: #991b1b; border-radius: var(--pico-border-radius); margin-bottom: 0.75rem; font-size: 0.83rem;">
+        {{ run.error_message }}
+    </div>
+    {% endif %}
+
+    <div style="overflow-x: auto;">
+        <table>
+            <thead>
+                <tr>
+                    <th>Verdict</th>
+                    <th>Question</th>
+                    <th>Answer / Error</th>
+                    <th>Metrics</th>
+                    <th>Judge Rationale</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for res in results %}
+                <tr>
+                    <td>
+                        {% if res.regressed %}
+                            <span class="badge badge-danger">REGRESSED</span>
+                        {% elif res.passed %}
+                            <span class="badge badge-success">PASS</span>
+                        {% else %}
+                            <span class="badge badge-danger">FAIL</span>
+                        {% endif %}
+                    </td>
+                    <td style="font-size: 0.82rem;">{{ res.case.question|default:"—" }}</td>
+                    <td style="font-size: 0.82rem;">
+                        {% if res.error_message %}
+                            <span style="color: #dc2626;">{{ res.error_message }}</span>
+                        {% else %}
+                            {{ res.generated_answer|truncatechars:140 }}
+                        {% endif %}
+                    </td>
+                    <td style="font-size: 0.78rem;">
+                        {% if res.hit_at_k is not None %}Hit@K: {{ res.hit_at_k }} | MRR: {{ res.reciprocal_rank }}{% endif %}
+                        {% if res.faithfulness is not None %}Faith: {{ res.faithfulness }} {% endif %}
+                        {% if res.answer_correctness is not None %}Corr: {{ res.answer_correctness }}{% endif %}
+                        {% if res.abstained is not None %}Abstained: {{ res.abstained|yesno:"Yes,No" }}{% endif %}
+                    </td>
+                    <td style="font-size: 0.78rem; color: var(--pico-muted-color);">{{ res.judge_rationale|truncatechars:120 }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>

@@ -1,0 +1,190 @@
+<div>
+    {% if eval_notice %}
+    <div style="padding: 0.65rem 1rem; background: #dcfce7; color: #166534; border-radius: var(--pico-border-radius); margin-bottom: 1rem; font-size: 0.85rem;">
+        ✅ {{ eval_notice }}
+    </div>
+    {% endif %}
+    {% if eval_error %}
+    <div style="padding: 0.65rem 1rem; background: #fee2e2; color: #991b1b; border-radius: var(--pico-border-radius); margin-bottom: 1rem; font-size: 0.85rem;">
+        ❌ {{ eval_error }}
+    </div>
+    {% endif %}
+
+    <!-- Submit Client-Supplied Correction Directly -->
+    <details style="margin-bottom: 1rem;">
+        <summary style="cursor: pointer; font-weight: 600;">✍️ Submit Client Correction Directly (Query → Right Answer)</summary>
+        <form hx-post="{% url 'evaluate:correction_manual' current_project.project_id %}"
+              hx-target="#evaluate-subtab-stage"
+              hx-swap="innerHTML"
+              style="margin-top: 0.75rem;">
+            {% csrf_token %}
+            <label style="font-size: 0.85rem;">User Question
+                <input type="text" name="question" required placeholder="Exact customer question">
+            </label>
+            <label style="font-size: 0.85rem;">Previous RAG Answer (Optional)
+                <input type="text" name="rag_answer" placeholder="What the chatbot previously answered">
+            </label>
+            <label style="font-size: 0.85rem;">Authoritative Right Answer
+                <textarea name="right_answer" rows="3" required placeholder="Verified policy or FAQ answer to ingest into verified_corrections.md"></textarea>
+            </label>
+            <button type="submit" class="primary" style="padding: 0.4rem 1rem;">Approve &amp; Ingest Correction</button>
+        </form>
+    </details>
+
+    <!-- Bulk Edit Corrections via Spreadsheet (CSV) -->
+    <div style="border: 1px solid var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius); padding: 0.85rem 1rem; margin-bottom: 1rem;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.5rem;">
+            <strong style="font-size: 0.88rem;">📊 Bulk Edit Corrections (Spreadsheet)</strong>
+            <label style="display: inline-flex; align-items: center; gap: 0.35rem; margin: 0; font-size: 0.8rem; cursor: pointer;">
+                <input type="checkbox" id="bulk-select-all-qa" style="margin: 0;"
+                       onchange="document.querySelectorAll('.bulk-triage-cb, .bulk-correction-cb').forEach(cb => cb.checked = this.checked);">
+                Select All QAs
+            </label>
+        </div>
+        <div class="grid" style="align-items: end; gap: 0.75rem;">
+            <form id="bulk-export-triage-form"
+                  method="post"
+                  action="{% url 'evaluate:triage_bulk_export' current_project.project_id %}"
+                  onsubmit="return populateBulkExportSelection(this);"
+                  style="margin: 0;">
+                {% csrf_token %}
+                <input type="hidden" name="triage_ids" value="">
+                <input type="hidden" name="correction_ids" value="">
+                <button type="submit" class="outline primary" style="padding: 0.35rem 0.85rem; font-size: 0.8rem; margin: 0; width: 100%;">
+                    ⬇️ Download Selected CSV (or All)
+                </button>
+            </form>
+
+            <form hx-post="{% url 'evaluate:triage_bulk_import' current_project.project_id %}"
+                  hx-target="#evaluate-subtab-stage"
+                  hx-swap="innerHTML"
+                  hx-encoding="multipart/form-data"
+                  style="margin: 0; display: flex; gap: 0.4rem; align-items: center;">
+                {% csrf_token %}
+                <input type="file" name="csv_file" accept=".csv" required style="margin: 0; font-size: 0.78rem; flex: 1;">
+                <button type="submit" class="primary" style="padding: 0.35rem 0.8rem; font-size: 0.8rem; margin: 0; white-space: nowrap;">
+                    ⬆️ Upload Edited CSV
+                </button>
+            </form>
+        </div>
+        <small style="display: block; margin-top: 0.4rem; font-size: 0.74rem; color: var(--pico-muted-color);">
+            Select QAs below (or leave unchecked to export all), fill or edit the <code>right_answer</code> column in Excel/Sheets, then upload to ingest &amp; re-index in one pass. Blank <code>right_answer</code> rows are skipped.
+        </small>
+    </div>
+
+    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.75rem;">
+        <h4 style="margin: 0;">Thumbs-Down Triage Queue</h4>
+        <form hx-get="{% url 'evaluate:workspace' current_project.project_id %}"
+              hx-target="#evaluate-subtab-stage"
+              hx-swap="innerHTML"
+              style="display: flex; gap: 0.4rem; margin: 0;">
+            <input type="hidden" name="subtab" value="triage">
+            <input type="hidden" name="partial" value="subtab">
+            <select name="triage_status" style="margin: 0; font-size: 0.8rem;" onchange="this.form.requestSubmit()">
+                <option value="">All Statuses</option>
+                <option value="PENDING" {% if triage_status_filter == 'PENDING' %}selected{% endif %}>PENDING</option>
+                <option value="TRIAGED" {% if triage_status_filter == 'TRIAGED' %}selected{% endif %}>TRIAGED</option>
+                <option value="TRIAGE_FAILED" {% if triage_status_filter == 'TRIAGE_FAILED' %}selected{% endif %}>TRIAGE_FAILED</option>
+                <option value="APPROVED" {% if triage_status_filter == 'APPROVED' %}selected{% endif %}>APPROVED</option>
+                <option value="DISMISSED" {% if triage_status_filter == 'DISMISSED' %}selected{% endif %}>DISMISSED</option>
+            </select>
+            <select name="triage_category" style="margin: 0; font-size: 0.8rem;" onchange="this.form.requestSubmit()">
+                <option value="">All Categories</option>
+                <option value="KNOWLEDGE_GAP" {% if triage_category_filter == 'KNOWLEDGE_GAP' %}selected{% endif %}>KNOWLEDGE_GAP</option>
+                <option value="RETRIEVAL_MISS" {% if triage_category_filter == 'RETRIEVAL_MISS' %}selected{% endif %}>RETRIEVAL_MISS</option>
+                <option value="GROUNDEDNESS_HALLUCINATION" {% if triage_category_filter == 'GROUNDEDNESS_HALLUCINATION' %}selected{% endif %}>GROUNDEDNESS_HALLUCINATION</option>
+                <option value="FALSE_ALARM" {% if triage_category_filter == 'FALSE_ALARM' %}selected{% endif %}>FALSE_ALARM</option>
+            </select>
+        </form>
+    </div>
+
+    {% for item in triage_items %}
+    <div style="border: 1px solid var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius); padding: 0.9rem; margin-bottom: 0.75rem;">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+            <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
+                <input type="checkbox" class="bulk-triage-cb" value="{{ item.id }}" title="Select for bulk CSV export" style="margin: 0;">
+                <span class="badge badge-primary">{{ item.category }}</span>
+                <span class="badge badge-secondary">{{ item.triage_status }}</span>
+                <small style="color: var(--pico-muted-color); margin-left: 0.25rem;">{{ item.created_at|date:"Y-m-d H:i" }}</small>
+            </div>
+            <div style="display: flex; gap: 0.35rem;">
+                {% if item.triage_status in 'PENDING,TRIAGE_FAILED' %}
+                <form hx-post="{% url 'evaluate:triage_retry' item.id %}" hx-target="#evaluate-subtab-stage" hx-swap="innerHTML" style="margin: 0;">
+                    {% csrf_token %}
+                    <button type="submit" class="outline secondary" style="padding: 0.25rem 0.6rem; font-size: 0.78rem; margin: 0;">Retry Auto-Triage</button>
+                </form>
+                {% endif %}
+                {% if item.triage_status not in 'APPROVED,DISMISSED' %}
+                <form hx-post="{% url 'evaluate:triage_dismiss' item.id %}" hx-target="#evaluate-subtab-stage" hx-swap="innerHTML" style="margin: 0;">
+                    {% csrf_token %}
+                    <button type="submit" class="outline secondary" style="padding: 0.25rem 0.6rem; font-size: 0.78rem; margin: 0;">Dismiss</button>
+                </form>
+                {% endif %}
+            </div>
+        </div>
+
+        <p style="margin: 0.5rem 0 0.25rem; font-size: 0.88rem;"><strong>Query:</strong> {{ item.feedback.query|default:"(empty)" }}</p>
+        <p style="margin: 0 0 0.35rem; font-size: 0.85rem; color: var(--pico-muted-color);"><strong>RAG Reply:</strong> {{ item.feedback.reply|default:"(empty)" }}</p>
+        {% if item.rationale %}
+        <p style="margin: 0 0 0.5rem; font-size: 0.78rem; color: var(--pico-muted-color);"><em>Triage Note:</em> {{ item.rationale }}</p>
+        {% endif %}
+
+        {% if item.triage_status not in 'APPROVED,DISMISSED' %}
+        <form hx-post="{% url 'evaluate:triage_approve' item.id %}" hx-target="#evaluate-subtab-stage" hx-swap="innerHTML" style="margin-top: 0.5rem;">
+            {% csrf_token %}
+            <input type="hidden" name="question" value="{{ item.feedback.query }}">
+            <div style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
+                <input type="text" name="right_answer" required placeholder="Enter verified authoritative answer to ingest & promote..." style="flex: 1; min-width: 240px; margin: 0; font-size: 0.83rem;">
+                <button type="submit" class="primary" style="padding: 0.35rem 0.8rem; font-size: 0.82rem; margin: 0;">Approve &amp; Ingest</button>
+            </div>
+        </form>
+        {% endif %}
+    </div>
+    {% empty %}
+    <p style="color: var(--pico-muted-color); font-size: 0.9rem;">No thumbs-down triage items match the current filter.</p>
+    {% endfor %}
+
+    {% if corrections %}
+    <hr style="margin: 1.5rem 0 1rem;">
+    <h4 style="margin-bottom: 0.5rem;">Active Verified Corrections (<code>verified_corrections.md</code>)</h4>
+    <table>
+        <thead>
+            <tr>
+                <th style="width: 2rem;"></th>
+                <th>Question</th>
+                <th>Authoritative Answer</th>
+                <th>Approved By</th>
+                <th>Action</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for corr in corrections %}
+            <tr>
+                <td>
+                    <input type="checkbox" class="bulk-correction-cb" value="{{ corr.id }}" title="Select for bulk CSV export" style="margin: 0;">
+                </td>
+                <td style="font-size: 0.83rem;">{{ corr.question }}</td>
+                <td style="font-size: 0.83rem;">{{ corr.right_answer }}</td>
+                <td style="font-size: 0.8rem;">{{ corr.approved_by.username|default:"system" }}</td>
+                <td>
+                    <form hx-post="{% url 'evaluate:correction_rollback' corr.id %}" hx-target="#evaluate-subtab-stage" hx-swap="innerHTML" style="margin: 0;">
+                        {% csrf_token %}
+                        <button type="submit" class="outline secondary" style="padding: 0.25rem 0.55rem; font-size: 0.78rem; margin: 0; border-color: #dc2626; color: #dc2626;">Rollback</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+
+    <script>
+        function populateBulkExportSelection(form) {
+            const triageIds = Array.from(document.querySelectorAll('.bulk-triage-cb:checked')).map(el => el.value);
+            const corrIds = Array.from(document.querySelectorAll('.bulk-correction-cb:checked')).map(el => el.value);
+            form.querySelector('input[name="triage_ids"]').value = triageIds.join(',');
+            form.querySelector('input[name="correction_ids"]').value = corrIds.join(',');
+            return true;
+        }
+    </script>
+</div>

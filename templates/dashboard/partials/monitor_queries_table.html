@@ -1,0 +1,105 @@
+<div>
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.65rem; flex-wrap: wrap; gap: 0.5rem;">
+        <small style="color: var(--pico-muted-color);">
+            Showing {{ queries_page.items|length }} of {{ queries_page.total_count }} interaction(s)
+        </small>
+        <a href="{% url 'monitor_queries_export_csv' current_project.project_id %}?range={{ range_preset|urlencode }}&start_date={{ start_date|urlencode }}&end_date={{ end_date|urlencode }}&q={{ search_query|urlencode }}&feedback={{ feedback_filter|urlencode }}&status={{ status_filter|urlencode }}"
+           class="outline secondary"
+           style="padding: 0.3rem 0.75rem; font-size: 0.8rem; text-decoration: none;">
+            ⬇️ Export Filtered CSV
+        </a>
+    </div>
+
+    {% if queries_page.items %}
+    <div style="overflow-x: auto;">
+        <table>
+            <thead>
+                <tr>
+                    <th>Timestamp</th>
+                    <th>Question</th>
+                    <th>Answer</th>
+                    <th>Sources</th>
+                    <th>Latency</th>
+                    <th>Status</th>
+                    <th>Feedback</th>
+                    <th>Details</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in queries_page.items %}
+                <tr>
+                    <td style="font-size: 0.8rem; white-space: nowrap;">{{ row.timestamp|date:"Y-m-d H:i" }}</td>
+                    <td style="font-size: 0.83rem;">{{ row.question|truncatechars:70 }}</td>
+                    <td style="font-size: 0.83rem;">{{ row.answer|truncatechars:80|default:"—" }}</td>
+                    <td style="font-size: 0.78rem;">
+                        {% if row.sources %}
+                            <span class="badge badge-secondary">{{ row.sources|length }} doc(s)</span>
+                        {% else %}
+                            —
+                        {% endif %}
+                    </td>
+                    <td style="font-size: 0.8rem;">{% if row.latency_ms is not None %}{{ row.latency_ms }} ms{% else %}—{% endif %}</td>
+                    <td>
+                        {% if row.status == 'SUCCESS' %}
+                            <span class="badge badge-success">SUCCESS</span>
+                        {% else %}
+                            <span class="badge badge-danger">{{ row.status }}</span>
+                        {% endif %}
+                    </td>
+                    <td style="font-size: 0.9rem;">
+                        {% if row.feedback_value == 'up' %}👍{% elif row.feedback_value == 'down' %}👎{% else %}—{% endif %}
+                    </td>
+                    <td style="white-space: nowrap;">
+                        <details>
+                            <summary style="cursor: pointer; font-size: 0.78rem;">View</summary>
+                            <div style="margin-top: 0.45rem; padding: 0.6rem; border: 1px solid var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius); max-width: 420px; white-space: normal; font-size: 0.8rem;">
+                                <p style="margin: 0 0 0.35rem;"><strong>Question:</strong> {{ row.question }}</p>
+                                <p style="margin: 0 0 0.35rem;"><strong>Answer:</strong> {{ row.answer|default:"—" }}</p>
+                                <p style="margin: 0 0 0.35rem;"><strong>Sources:</strong> {{ row.sources|join:", "|default:"None" }}</p>
+                                <p style="margin: 0 0 0.35rem;"><strong>Session:</strong> <code>{{ row.session_id|default:"—" }}</code>{% if row.customer_id %} | <strong>Customer:</strong> <code>{{ row.customer_id }}</code>{% endif %}</p>
+                                {% if row.trace_id %}
+                                <button type="button"
+                                        class="outline primary"
+                                        style="padding: 0.25rem 0.6rem; font-size: 0.76rem; margin-top: 0.25rem;"
+                                        hx-get="{% url 'telemetry_trace_detail' current_project.project_id row.trace_id %}"
+                                        hx-target="#monitor-subtab-stage"
+                                        hx-swap="innerHTML">
+                                    🔍 Open Waterfall Inspector ({{ row.trace_id|truncatechars:14 }})
+                                </button>
+                                {% endif %}
+                            </div>
+                        </details>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    {% if queries_page.page_obj.paginator.num_pages > 1 %}
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 0.75rem;">
+        <small>Page {{ queries_page.page_obj.number }} of {{ queries_page.page_obj.paginator.num_pages }}</small>
+        <div style="display: flex; gap: 0.4rem;">
+            {% if queries_page.page_obj.has_previous %}
+            <button type="button" class="outline secondary" style="padding: 0.25rem 0.6rem; font-size: 0.8rem; margin: 0;"
+                    hx-get="{% url 'monitor_queries' current_project.project_id %}?table_only=1&page={{ queries_page.page_obj.previous_page_number }}&range={{ range_preset|urlencode }}&start_date={{ start_date|urlencode }}&end_date={{ end_date|urlencode }}&q={{ search_query|urlencode }}&feedback={{ feedback_filter|urlencode }}&status={{ status_filter|urlencode }}"
+                    hx-target="#monitor-queries-table-container"
+                    hx-swap="innerHTML">
+                ← Prev
+            </button>
+            {% endif %}
+            {% if queries_page.page_obj.has_next %}
+            <button type="button" class="outline secondary" style="padding: 0.25rem 0.6rem; font-size: 0.8rem; margin: 0;"
+                    hx-get="{% url 'monitor_queries' current_project.project_id %}?table_only=1&page={{ queries_page.page_obj.next_page_number }}&range={{ range_preset|urlencode }}&start_date={{ start_date|urlencode }}&end_date={{ end_date|urlencode }}&q={{ search_query|urlencode }}&feedback={{ feedback_filter|urlencode }}&status={{ status_filter|urlencode }}"
+                    hx-target="#monitor-queries-table-container"
+                    hx-swap="innerHTML">
+                Next →
+            </button>
+            {% endif %}
+        </div>
+    </div>
+    {% endif %}
+    {% else %}
+    <p style="color: var(--pico-muted-color); font-size: 0.9rem;">No queries found matching the selected filters.</p>
+    {% endif %}
+</div>

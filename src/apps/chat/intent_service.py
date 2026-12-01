@@ -103,13 +103,18 @@ Return ONLY a valid JSON object matching this schema:
 
 Query: \"\"\"{query}\"\"\""""
 
-        response = litellm.completion(
-            model=canonical_model,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.0,
-            response_format={"type": "json_object"},
-            timeout=10,
-        )
+        from .llm_router import is_gemini_3_or_newer
+
+        completion_kwargs = {
+            "model": canonical_model,
+            "messages": [{"role": "user", "content": prompt}],
+            "response_format": {"type": "json_object"},
+            "timeout": 10,
+        }
+        if not is_gemini_3_or_newer(canonical_model):
+            completion_kwargs["temperature"] = 0.0
+
+        response = litellm.completion(**completion_kwargs)
 
         text = response.choices[0].message.content if response and response.choices else ""
         parsed = json.loads(text)

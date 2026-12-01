@@ -676,6 +676,18 @@ def run_web_lifecycle(
                 else:
                     stats["failed"] += 1
 
+                web_source.indexed_pages_count = web_source.pages.filter(status="INDEXED").count()
+                web_source.pending_pages_count = web_source.pages.filter(status__in=["PENDING", "MODIFIED"]).count()
+                web_source.failed_pages_count = web_source.pages.filter(status="FAILED").count()
+                web_source.save(
+                    update_fields=[
+                        "indexed_pages_count",
+                        "pending_pages_count",
+                        "failed_pages_count",
+                        "updated_at",
+                    ]
+                )
+
         # Phase D: Update WebSource counters and Project stats
         web_source.total_pages_count = web_source.pages.count()
         web_source.indexed_pages_count = web_source.pages.filter(status="INDEXED").count()

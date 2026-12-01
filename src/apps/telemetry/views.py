@@ -67,7 +67,7 @@ def telemetry_inbox_view(request, store_id: str):
     if request.headers.get("HX-Request"):
         return render(request, "dashboard/partials/monitor_inbox.html", context)
 
-    return render(request, "dashboard/partials/monitor.html", context)
+    return render(request, "dashboard/partials/monitor_inbox_page.html", context)
 
 
 @login_required
@@ -183,3 +183,167 @@ def telemetry_create_taxonomy_tag_view(request, store_id: str):
         "selected_tag": tag.name,
     }
     return render(request, "dashboard/partials/monitor_tag_options.html", context)
+
+
+def _get_accessible_monitor_project(request, store_id: str) -> Project:
+    """Resolve Project by project_id and enforce _user_can_access_project (403 on unauthorized)."""
+    from django.core.exceptions import PermissionDenied
+    from src.apps.projects.views import _user_can_access_project
+
+    project = get_object_or_404(Project, project_id=store_id)
+    if not _user_can_access_project(project, request.user):
+        raise PermissionDenied("Access denied.")
+    return project
+
+
+@login_required
+@require_http_methods(["GET"])
+def monitor_integrations_view(request, store_id: str):
+    """Render Monitor Tab 1 (Integrations Health) with cached probes and 5s manual refresh cooldown."""
+    from src.apps.telemetry.monitor_services import IntegrationHealthService
+
+    project = _get_accessible_monitor_project(request, store_id)
+    force = request.GET.get("force") == "1"
+    cooldown_warning = ""
+    effective_force = False
+
+    if force:
+        if IntegrationHealthService.can_force_recheck(request.user.id):
+            effective_force = True
+        else:
+            cooldown_warning = "Please wait 5 seconds between manual health re-checks (cooldown active)."
+
+    pg_health = IntegrationHealthService.check_postgres_health(project, force_refresh=effective_force)
+    gemini_health = IntegrationHealthService.check_gemini_health(project, force_refresh=effective_force)
+
+    return render(
+        request,
+        "dashboard/partials/monitor_integrations.html",
+        {
+            "current_project": project,
+            "pg_health": pg_health,
+            "gemini_health": gemini_health,
+            "cooldown_warning": cooldown_warning,
+        },
+    )
+
+
+def build_monitor_errors_context(request, project: Project) -> dict:
+    """Build template context for Monitor Tab 2 (Errors & Daily Thumbs-Down Spike Detector)."""
+    from src.apps.telemetry.monitor_services import MonitorErrorService, _parse_date_bounds
+
+    preset = request.GET.get("range", "7d").strip()
+    start_str = request.GET.get("start_date", "").strip()
+    end_str = request.GET.get("end_date", "").strip()
+    error_type = request.GET.get("error_type", "all").strip()
+    if error_type not in ("all", "chat", "ingestion"):
+        error_type = "all"
+
+    try:
+        page = max(1, int(request.GET.get("page", 1)))
+    except (TypeError, ValueError):
+        page = 1
+
+    start_dt, end_dt = _parse_date_bounds(preset=preset, start_str=start_str, end_str=end_str)
+    is_staff = bool(getattr(request.user, "is_staff", False) or getattr(request.user, "is_superuser", False))
+
+    kpis = MonitorErrorService.get_error_kpis(project, start_dt=start_dt, end_dt=end_dt)
+    trend = MonitorErrorService.get_daily_thumbs_down_trend(project, days=14)
+    feed = MonitorErrorService.get_error_feed(
+        project,
+        error_type=error_type,
+        start_dt=start_dt,
+        end_dt=end_dt,
+        page=page,
+        is_staff=is_staff,
+    )
+    return {
+        "current_project": project,
+        "error_kpis": kpis,
+        "spike_trend": trend,
+        "error_feed": feed,
+        "range_preset": preset,
+        "start_date": start_str,
+        "end_date": end_str,
+        "error_type": error_type,
+        "is_staff_viewer": is_staff,
+    }
+
+
+@login_required
+@require_http_methods(["GET"])
+def monitor_errors_view(request, store_id: str):
+    """Render Monitor Tab 2 (Per-Project Errors & Thumbs-Down Spike Detector)."""
+    project = _get_accessible_monitor_project(request, store_id)
+    context = build_monitor_errors_context(request, project)
+    return render(request, "dashboard/partials/monitor_errors.html", context)
+
+
+def build_monitor_queries_context(request, project: Project) -> dict:
+    """Build template context for Monitor Tab 3 (Queries Explorer)."""
+    from src.apps.telemetry.monitor_services import MonitorQueryService
+
+    preset = request.GET.get("range", "all").strip()
+    start_date = request.GET.get("start_date", "").strip()
+    end_date = request.GET.get("end_date", "").strip()
+    search = request.GET.get("q", "").strip()
+    feedback_filter = request.GET.get("feedback", "all").strip()
+    status_filter = request.GET.get("status", "all").strip()
+    try:
+        page = max(1, int(request.GET.get("page", 1)))
+    except (TypeError, ValueError):
+        page = 1
+
+    queries_page = MonitorQueryService.get_queries_page(
+        project=project,
+        preset=preset,
+        start_str=start_date,
+        end_str=end_date,
+        search=search,
+        feedback_filter=feedback_filter,
+        status_filter=status_filter,
+        page=page,
+        per_page=25,
+    )
+    return {
+        "current_project": project,
+        "queries_page": queries_page,
+        "range_preset": preset,
+        "start_date": start_date,
+        "end_date": end_date,
+        "search_query": search,
+        "feedback_filter": feedback_filter,
+        "status_filter": status_filter,
+    }
+
+
+@login_required
+@require_http_methods(["GET"])
+def monitor_queries_view(request, store_id: str):
+    """Render Monitor Tab 3 (Queries Explorer) or table-only partial on HTMX filter swaps."""
+    project = _get_accessible_monitor_project(request, store_id)
+    context = build_monitor_queries_context(request, project)
+    if request.headers.get("HX-Request") and request.GET.get("table_only") == "1":
+        return render(request, "dashboard/partials/monitor_queries_table.html", context)
+    return render(request, "dashboard/partials/monitor_queries.html", context)
+
+
+@login_required
+@require_http_methods(["GET"])
+def monitor_queries_export_csv_view(request, store_id: str):
+    """Export filtered Queries Explorer slice as UTF-8 CSV."""
+    from src.apps.telemetry.monitor_services import MonitorQueryService
+
+    project = _get_accessible_monitor_project(request, store_id)
+    csv_text = MonitorQueryService.export_queries_csv(
+        project=project,
+        preset=request.GET.get("range", "all").strip(),
+        start_str=request.GET.get("start_date", "").strip(),
+        end_str=request.GET.get("end_date", "").strip(),
+        search=request.GET.get("q", "").strip(),
+        feedback_filter=request.GET.get("feedback", "all").strip(),
+        status_filter=request.GET.get("status", "all").strip(),
+    )
+    response = HttpResponse(csv_text, content_type="text/csv; charset=utf-8")
+    response["Content-Disposition"] = f'attachment; filename="queries_{project.project_id}.csv"'
+    return response

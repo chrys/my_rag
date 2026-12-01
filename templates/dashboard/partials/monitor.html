@@ -1,29 +1,50 @@
 <article id="monitor-section">
-    <header style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem;">
+    <header style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1.15rem;">
         <div>
-            <h3 style="margin: 0;">📈 Monitoring & Telemetry</h3>
+            <h3 style="margin: 0;">📈 Monitoring &amp; Telemetry</h3>
             <p style="margin: 0; font-size: 0.85rem; color: var(--pico-muted-color);">
-                Production execution telemetry, latency percentiles, and qualitative triage for <strong>{{ current_project.display_name }}</strong>.
+                Live integrations health, errors &amp; thumbs-down spike detection, and Q&amp;A audit log for <strong>{{ current_project.display_name }}</strong>
+                <span class="badge badge-secondary" style="margin-left: 0.35rem;">Total Traces: {{ total_traces_count|default:0 }}</span>
             </p>
         </div>
-        <div>
-            <button class="outline primary"
-                    style="font-size: 0.88rem; min-height: 42px; padding: 0.5rem 1.1rem; font-weight: 600; margin: 0; display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem;"
-                    hx-get="{% url 'telemetry_inbox' current_project.project_id %}"
-                    hx-target="#monitor-workspace-content"
-                    hx-swap="innerHTML">
-                🔄 Refresh Telemetry
+        <div role="group" style="width: auto; margin-bottom: 0;">
+            <button type="button"
+                    class="{% if monitor_subtab == 'integrations' or not monitor_subtab %}primary{% else %}outline secondary{% endif %}"
+                    style="padding: 0.35rem 0.85rem; font-size: 0.82rem;"
+                    hx-get="{% url 'monitor_integrations' current_project.project_id %}"
+                    hx-target="#monitor-subtab-stage"
+                    hx-swap="innerHTML"
+                    hx-push-url="{% url 'projects:dashboard' %}?project_id={{ current_project.project_id }}&tab=monitor&subtab=integrations">
+                🔌 Integrations
+            </button>
+            <button type="button"
+                    class="{% if monitor_subtab == 'errors' %}primary{% else %}outline secondary{% endif %}"
+                    style="padding: 0.35rem 0.85rem; font-size: 0.82rem;"
+                    hx-get="{% url 'monitor_errors' current_project.project_id %}"
+                    hx-target="#monitor-subtab-stage"
+                    hx-swap="innerHTML"
+                    hx-push-url="{% url 'projects:dashboard' %}?project_id={{ current_project.project_id }}&tab=monitor&subtab=errors">
+                🚨 Errors &amp; Spikes
+            </button>
+            <button type="button"
+                    class="{% if monitor_subtab == 'queries' %}primary{% else %}outline secondary{% endif %}"
+                    style="padding: 0.35rem 0.85rem; font-size: 0.82rem;"
+                    hx-get="{% url 'monitor_queries' current_project.project_id %}"
+                    hx-target="#monitor-subtab-stage"
+                    hx-swap="innerHTML"
+                    hx-push-url="{% url 'projects:dashboard' %}?project_id={{ current_project.project_id }}&tab=monitor&subtab=queries">
+                💬 Queries
             </button>
         </div>
     </header>
 
-    <!-- Top KPI Cards -->
-    <div id="monitor-kpis-container">
-        {% include "dashboard/partials/monitor_kpis.html" %}
-    </div>
-
-    <!-- Main Dynamic Workspace: Inbox Table or Drilldown Inspector -->
-    <div id="monitor-workspace-content">
-        {% include "dashboard/partials/monitor_inbox.html" %}
+    <div id="monitor-subtab-stage">
+        {% if monitor_subtab == 'errors' %}
+            {% include "dashboard/partials/monitor_errors.html" %}
+        {% elif monitor_subtab == 'queries' %}
+            {% include "dashboard/partials/monitor_queries.html" %}
+        {% else %}
+            {% include "dashboard/partials/monitor_integrations.html" %}
+        {% endif %}
     </div>
 </article>

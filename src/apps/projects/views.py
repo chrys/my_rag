@@ -99,9 +99,10 @@ def create_project(request):
             )
             return HttpResponse(error_html)
         elif storage_type == 'google':
-            llm_model = request.POST.get('llm_model', 'gemini-2.5-flash-lite')
-            if llm_model not in ['gemini-2.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.7-flash']:
-                llm_model = 'gemini-2.5-flash-lite'
+            from src.apps.chat.model_discovery import is_valid_gfs_model
+            llm_model = request.POST.get('llm_model', 'gemini-3.5-flash-lite').strip()
+            if not is_valid_gfs_model(llm_model):
+                llm_model = 'gemini-3.5-flash-lite'
 
             try:
                 external_store_id = gfs.create_file_search_store(display_name=display_name)
@@ -147,10 +148,18 @@ def create_project(request):
             microseconds = int(time.time() * 1000000) % 1000000
             safe_name = display_name.lower().replace(' ', '_')[:30]
             project_id = f"postgres_{timestamp}_{microseconds}_{safe_name}"
+            llm_model = request.POST.get('llm_model', '').strip() or 'gemini/gemini-3.5-flash-lite'
+            response_mode = request.POST.get('response_mode', 'compact').strip() or 'compact'
+            if response_mode not in ('compact', 'refine', 'tree_summarize'):
+                response_mode = 'compact'
+            use_hyde = request.POST.get('use_hyde') in ('on', 'true', True)
             project = Project.objects.create(
                 project_id=project_id,
                 display_name=display_name,
                 storage_type='postgres',
+                llm_model=llm_model,
+                response_mode=response_mode,
+                use_hyde=use_hyde,
                 user=user
             )
         elif storage_type == 'website':
@@ -201,10 +210,19 @@ def create_project(request):
             safe_name = display_name.lower().replace(' ', '_')[:30]
             project_id = f"postgres_{timestamp}_{microseconds}_{safe_name}"
 
+            llm_model = request.POST.get('llm_model', '').strip() or 'gemini/gemini-3.5-flash-lite'
+            response_mode = request.POST.get('response_mode', 'compact').strip() or 'compact'
+            if response_mode not in ('compact', 'refine', 'tree_summarize'):
+                response_mode = 'compact'
+            use_hyde = request.POST.get('use_hyde') in ('on', 'true', True)
+
             project = Project.objects.create(
                 project_id=project_id,
                 display_name=display_name,
                 storage_type='postgres',
+                llm_model=llm_model,
+                response_mode=response_mode,
+                use_hyde=use_hyde,
                 user=user,
             )
 
@@ -256,42 +274,79 @@ def create_project(request):
 
 
 
+def _perform_project_deletion(project: Project) -> None:
+    """Clean up external/vector artifacts for a project and cascade-delete its DB records."""
+    storage = get_local_project_storage()
+    try:
+        if project.storage_type == 'local':
+            storage.delete_project(project.project_id)
+        elif project.storage_type == 'postgres':
+            from src.postgres_rag import cleanup_project_artifacts
+
+            document_names = sorted(project.documents.values_list('document_name', flat=True))
+            cleanup_project_artifacts(project.project_id, document_names)
+        else:
+            if project.external_store_id:
+                gfs.delete_file_search_store(project.external_store_id)
+    except Exception as cleanup_error:
+        import logging
+        logging.getLogger(__name__).warning("External cleanup failed for %s: %s", project.project_id, cleanup_error)
+
+    project.delete()
+
+
 @require_http_methods(["DELETE"])
 @csrf_exempt
 def delete_project(request, store_id):
-    """Delete a project"""
-    storage = get_local_project_storage()
-    
-    # Try to find the project in Django database
+    """Delete a project (legacy HTMX list endpoint, hardened with ownership check)."""
     try:
-        # Find by project_id or external_store_id
         project = Project.objects.filter(
             models.Q(project_id=store_id) | models.Q(external_store_id=store_id)
         ).first()
-        
+
         if project:
-            try:
-                if project.storage_type == 'local':
-                    storage.delete_project(project.project_id)
-                elif project.storage_type == 'postgres':
-                    from src.postgres_rag import cleanup_project_artifacts
-
-                    document_names = sorted(project.documents.values_list('document_name', flat=True))
-                    cleanup_project_artifacts(project.project_id, document_names)
-                else:
-                    # Delete from Google File Search
-                    if project.external_store_id:
-                        gfs.delete_file_search_store(project.external_store_id)
-            except Exception as cleanup_error:
-                print(f"Warning: external cleanup failed for {store_id}: {cleanup_error}")
-
-            # Always delete the Django database record
-            project.delete()
+            if not _user_can_access_project(project, request.user):
+                return HttpResponse("Forbidden", status=403)
+            _perform_project_deletion(project)
+            if hasattr(request, 'session') and request.session.get("active_project_id") == project.project_id:
+                request.session.pop("active_project_id", None)
     except Exception as e:
-        print(f"Error deleting project {store_id}: {e}")
-    
+        import logging
+        logging.getLogger(__name__).error("Error deleting project %s: %s", store_id, e)
+
     stores = get_combined_stores(request)
     return render(request, 'partials/project_list.html', {'stores': stores})
+
+
+@login_required
+@require_http_methods(["POST", "DELETE"])
+def project_delete_confirm_view(request, store_id):
+    """Delete a project and all related sources from Project Parameters after exact name confirmation."""
+    from django.shortcuts import get_object_or_404
+    from django.urls import reverse
+
+    project = get_object_or_404(Project, project_id=store_id)
+    if not _user_can_access_project(project, request.user):
+        return HttpResponse("Forbidden", status=403)
+
+    confirm_name = (request.POST.get("confirm_name") or "").strip()
+    if confirm_name != project.display_name.strip():
+        return HttpResponse(
+            "Confirmation name does not match project display name.",
+            status=400,
+        )
+
+    deleted_id = project.project_id
+    _perform_project_deletion(project)
+    if hasattr(request, "session") and request.session.get("active_project_id") == deleted_id:
+        request.session.pop("active_project_id", None)
+
+    dashboard_url = reverse("projects:dashboard")
+    if request.headers.get("HX-Request"):
+        response = HttpResponse("", status=200)
+        response["HX-Redirect"] = dashboard_url
+        return response
+    return redirect(dashboard_url)
 
 
 @login_required
@@ -587,6 +642,27 @@ def _get_user_projects(request):
     return Project.objects.filter(user__isnull=True).order_by("-created_at")
 
 
+def _get_discovered_models() -> list[dict]:
+    """Return discovered LLM models safely for dashboard templates."""
+    try:
+        from src.apps.chat.model_discovery import discover_available_models
+        return discover_available_models()
+    except Exception:
+        return []
+
+
+def _build_dashboard_context(request, current_project: Project | None, active_tab: str, **extra) -> dict:
+    """Build shared Pico.css dashboard context including discovered LLM models."""
+    context = {
+        "projects": _get_user_projects(request),
+        "current_project": current_project,
+        "active_tab": active_tab,
+        "available_models": _get_discovered_models(),
+    }
+    context.update(extra)
+    return context
+
+
 @login_required
 def dashboard_view(request):
     """
@@ -610,11 +686,8 @@ def dashboard_view(request):
         
     active_tab = request.GET.get("tab", "parameters")
     
-    context = {
-        "projects": projects,
-        "current_project": current_project,
-        "active_tab": active_tab,
-    }
+    context = _build_dashboard_context(request, current_project, active_tab)
+    context["projects"] = projects
     
     # Add tab-specific data if needed
     if current_project:
@@ -640,6 +713,29 @@ def dashboard_view(request):
             else:
                 context["web_source"] = None
                 context["web_pages"] = []
+        elif active_tab == "monitor":
+            from src.apps.telemetry.models import RAGTraceLog
+            from src.apps.telemetry.monitor_services import IntegrationHealthService
+            from src.apps.telemetry.views import build_monitor_errors_context, build_monitor_queries_context
+            subtab = request.GET.get("subtab", "integrations").strip()
+            if subtab not in ("integrations", "errors", "queries"):
+                subtab = "integrations"
+            context["monitor_subtab"] = subtab
+            context["total_traces_count"] = RAGTraceLog.objects.filter(project=current_project).count()
+            if subtab == "errors":
+                context.update(build_monitor_errors_context(request, current_project))
+            elif subtab == "queries":
+                context.update(build_monitor_queries_context(request, current_project))
+            else:
+                context["pg_health"] = IntegrationHealthService.check_postgres_health(current_project)
+                context["gemini_health"] = IntegrationHealthService.check_gemini_health(current_project)
+            from src.apps.evaluate.views import build_evaluate_workspace_context
+            context.update(
+                build_evaluate_workspace_context(
+                    current_project,
+                    subtab=request.GET.get("subtab", "runs"),
+                )
+            )
             
     if request.headers.get("HX-Request") and not request.GET.get("project_id"):
         return render(request, "dashboard/workspace.html", context)
@@ -665,9 +761,9 @@ def _build_decision_config_context(project: Project) -> dict:
 
 
 def _update_decision_config_from_post(project: Project, post_data, user=None) -> None:
-    """Persist ProjectDecisionConfig toggles, thresholds, and taxonomy JSON for admin users only."""
-    is_admin = bool(user and (getattr(user, "is_staff", False) or getattr(user, "is_superuser", False)))
-    if not is_admin or not project or project.storage_type != "postgres" or not post_data.get("decisions_section_present"):
+    """Persist ProjectDecisionConfig toggles, thresholds, and taxonomy JSON for authorized project users."""
+    can_edit = user is None or _user_can_access_project(project, user)
+    if not can_edit or not project or project.storage_type != "postgres" or not post_data.get("decisions_section_present"):
         return
 
     import json
@@ -756,17 +852,36 @@ def project_parameters_view(request, store_id):
         project.use_hyde = bool(request.POST.get("use_hyde")) if project.storage_type != "google" else False
         project.disable_thinking = bool(request.POST.get("disable_thinking"))
         project.is_active = bool(request.POST.get("is_active"))
+
+        raw_threshold = request.POST.get("thumbs_down_spike_threshold")
+        if raw_threshold not in (None, ""):
+            try:
+                parsed_threshold = float(raw_threshold)
+                if 0.0 <= parsed_threshold <= 100.0:
+                    project.thumbs_down_spike_threshold = parsed_threshold
+            except (TypeError, ValueError):
+                pass
+
+        raw_min_votes = request.POST.get("thumbs_down_min_daily_votes")
+        if raw_min_votes not in (None, ""):
+            try:
+                parsed_min_votes = int(raw_min_votes)
+                if parsed_min_votes >= 1:
+                    project.thumbs_down_min_daily_votes = parsed_min_votes
+            except (TypeError, ValueError):
+                pass
+
         project.save()
         _update_decision_config_from_post(project, request.POST, user=request.user)
         success_message = "Project parameters saved successfully."
 
-    context = {
-        "projects": _get_user_projects(request),
-        "current_project": project,
-        "active_tab": "parameters",
-        "success_message": success_message,
+    context = _build_dashboard_context(
+        request,
+        project,
+        "parameters",
+        success_message=success_message,
         **_build_decision_config_context(project),
-    }
+    )
     if request.headers.get("HX-Request"):
         return render(request, "dashboard/partials/parameters.html", context)
     return render(request, "dashboard/base.html", context)
@@ -798,13 +913,13 @@ def project_prompt_view(request, store_id):
         prompt_obj = SystemPrompt.objects.filter(project=project).first()
         success_message = "System prompt saved successfully."
 
-    context = {
-        "projects": _get_user_projects(request),
-        "current_project": project,
-        "active_tab": "prompt",
-        "prompt_content": prompt_obj.content if prompt_obj else "",
-        "success_message": success_message,
-    }
+    context = _build_dashboard_context(
+        request,
+        project,
+        "prompt",
+        prompt_content=prompt_obj.content if prompt_obj else "",
+        success_message=success_message,
+    )
     if request.headers.get("HX-Request"):
         return render(request, "dashboard/partials/prompt.html", context)
     return render(request, "dashboard/base.html", context)
@@ -819,12 +934,12 @@ def project_api_keys_view(request, store_id):
     from src.apps.api.models import APIKey
     api_keys = APIKey.objects.filter(project=project).order_by("-created_at")
 
-    context = {
-        "projects": _get_user_projects(request),
-        "current_project": project,
-        "active_tab": "api_keys",
-        "api_keys": api_keys,
-    }
+    context = _build_dashboard_context(
+        request,
+        project,
+        "api_keys",
+        api_keys=api_keys,
+    )
     if request.headers.get("HX-Request"):
         return render(request, "dashboard/partials/api_keys.html", context)
     return render(request, "dashboard/base.html", context)
@@ -838,13 +953,13 @@ def project_sources_view(request, store_id):
     request.session["active_project_id"] = project.project_id
     documents = project.documents.all().order_by("-created_at")
 
-    context = {
-        "projects": _get_user_projects(request),
-        "current_project": project,
-        "active_tab": "sources",
-        "documents": documents,
-        "store_id": project.project_id,
-    }
+    context = _build_dashboard_context(
+        request,
+        project,
+        "sources",
+        documents=documents,
+        store_id=project.project_id,
+    )
     web_source = getattr(project, 'web_source', None)
     if not web_source:
         from src.apps.documents.models import WebSource
@@ -868,11 +983,7 @@ def project_chat_view(request, store_id):
     project = _get_project_or_404(request, store_id)
     request.session["active_project_id"] = project.project_id
 
-    context = {
-        "projects": _get_user_projects(request),
-        "current_project": project,
-        "active_tab": "chat",
-    }
+    context = _build_dashboard_context(request, project, "chat")
     if request.headers.get("HX-Request"):
         return render(request, "dashboard/partials/chat.html", context)
     return render(request, "dashboard/base.html", context)
@@ -885,11 +996,14 @@ def project_evaluate_view(request, store_id):
     project = _get_project_or_404(request, store_id)
     request.session["active_project_id"] = project.project_id
 
-    context = {
-        "projects": _get_user_projects(request),
-        "current_project": project,
-        "active_tab": "evaluate",
-    }
+    from src.apps.evaluate.views import build_evaluate_workspace_context
+
+    eval_ctx = build_evaluate_workspace_context(
+        project,
+        subtab=request.GET.get("subtab", "runs"),
+    )
+    eval_ctx.pop("current_project", None)
+    context = _build_dashboard_context(request, project, "evaluate", **eval_ctx)
     if request.headers.get("HX-Request"):
         return render(request, "dashboard/partials/evaluate.html", context)
     return render(request, "dashboard/base.html", context)
@@ -898,26 +1012,35 @@ def project_evaluate_view(request, store_id):
 @login_required
 @require_http_methods(["GET"])
 def project_monitor_view(request, store_id):
-    """5. Monitor tab view"""
+    """5. Monitor tab view (v1 3-Tab Operational Hub)"""
     project = _get_project_or_404(request, store_id)
     request.session["active_project_id"] = project.project_id
 
-    from src.apps.telemetry.services import TelemetryQueryService
+    from src.apps.telemetry.models import RAGTraceLog
+    from src.apps.telemetry.monitor_services import IntegrationHealthService
+    from src.apps.telemetry.views import build_monitor_errors_context, build_monitor_queries_context
 
-    kpis = TelemetryQueryService.get_kpi_metrics(project)
-    traces = TelemetryQueryService.filter_traces(project=project, limit=50)
+    subtab = request.GET.get("subtab", "integrations").strip()
+    if subtab not in ("integrations", "errors", "queries"):
+        subtab = "integrations"
 
-    context = {
-        "projects": _get_user_projects(request),
-        "current_project": project,
-        "active_tab": "monitor",
-        "kpis": kpis,
-        "traces": traces,
-        "anomaly_filter": "",
-        "status_filter": "",
-        "search_query": "",
-        "session_filter": "",
+    extra_ctx = {
+        "monitor_subtab": subtab,
+        "total_traces_count": RAGTraceLog.objects.filter(project=project).count(),
     }
+    if subtab == "errors":
+        err_ctx = build_monitor_errors_context(request, project)
+        err_ctx.pop("current_project", None)
+        extra_ctx.update(err_ctx)
+    elif subtab == "queries":
+        qry_ctx = build_monitor_queries_context(request, project)
+        qry_ctx.pop("current_project", None)
+        extra_ctx.update(qry_ctx)
+    else:
+        extra_ctx["pg_health"] = IntegrationHealthService.check_postgres_health(project)
+        extra_ctx["gemini_health"] = IntegrationHealthService.check_gemini_health(project)
+
+    context = _build_dashboard_context(request, project, "monitor", **extra_ctx)
     if request.headers.get("HX-Request"):
         return render(request, "dashboard/partials/monitor.html", context)
     return render(request, "dashboard/base.html", context)

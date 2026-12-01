@@ -89,9 +89,14 @@
                     Assess the context recall, precision, and faithfulness of your active PostgreSQL RAG projects using real Ragas benchmarks.
                 </p>
             </div>
-            <a href="{% url 'custom_admin:chat-workflow' %}" class="btn-dashboard-back">
-                ← Go to Chat
-            </a>
+            <div class="flex items-center gap-2">
+                <a href="{% url 'projects:dashboard' %}?preview=1&tab=evaluate" class="btn-dashboard-back">
+                    📊 Unified Evaluation Hub
+                </a>
+                <a href="{% url 'custom_admin:chat-workflow' %}" class="btn-dashboard-back">
+                    ← Go to Chat
+                </a>
+            </div>
         </div>
     </div>
 

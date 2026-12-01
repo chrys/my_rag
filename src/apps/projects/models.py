@@ -66,19 +66,7 @@ class Project(models.Model):
         help_text="Whether this project is active"
     )
 
-    # Parameter Placeholders (to be defined later)
-    synthesizer = models.BooleanField(
-        default=False,
-        help_text="Enable or disable the synthesizer"
-    )
-    document_parsing = models.CharField(
-        max_length=50,
-        choices=[
-            ("markitdown", "markitdown"),
-        ],
-        default="markitdown",
-        help_text="Document parsing backend (cannot be changed after first source is indexed)."
-    )
+    # Configuration Parameters
     embedding_model = models.CharField(
         max_length=100,
         choices=[
@@ -123,6 +111,16 @@ class Project(models.Model):
         help_text="Enable Adaptive HyDE (Hypothetical Document Embeddings)"
     )
 
+    # Monitor Alerting Thresholds
+    thumbs_down_spike_threshold = models.FloatField(
+        default=20.0,
+        help_text="Daily thumbs-down percentage threshold (0-100) above which a spike alert is triggered."
+    )
+    thumbs_down_min_daily_votes = models.PositiveIntegerField(
+        default=5,
+        help_text="Minimum total feedback votes in a UTC day required before triggering a thumbs-down spike alert."
+    )
+
     # Statistics (denormalized for performance)
     document_count = models.IntegerField(
         default=0,
@@ -152,16 +150,24 @@ class Project(models.Model):
                 "storage_type": "This functionality has not been implemented yet."
             })
         if self.storage_type == "google":
-            allowed_gfs_models = ["gemini-2.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.7-flash"]
-            if self.llm_model not in allowed_gfs_models:
+            from src.apps.chat.model_discovery import is_valid_gfs_model
+            if not is_valid_gfs_model(self.llm_model):
                 raise ValidationError({
-                    "llm_model": f"Only Gemini models ({', '.join(allowed_gfs_models)}) are supported for Google File Search projects."
+                    "llm_model": "Only non-local Gemini models (gemini-*) are supported for Google File Search projects."
                 })
             # GFS parameter locks
             self.use_hyde = False
-            self.synthesizer = False
             self.response_mode = "compact"
             self.embedding_model = "models/gemini-embedding-001"
+
+        if not (0.0 <= float(self.thumbs_down_spike_threshold) <= 100.0):
+            raise ValidationError({
+                "thumbs_down_spike_threshold": "Spike threshold must be between 0 and 100."
+            })
+        if int(self.thumbs_down_min_daily_votes) < 1:
+            raise ValidationError({
+                "thumbs_down_min_daily_votes": "Minimum daily votes must be at least 1."
+            })
 
         if not self.custom_prompt:
             self.allow_api_custom_prompt = False
@@ -181,7 +187,6 @@ class Project(models.Model):
         """
         if self.storage_type == "google":
             self.use_hyde = False
-            self.synthesizer = False
             self.response_mode = "compact"
             self.embedding_model = "models/gemini-embedding-001"
             if not self.external_store_id:

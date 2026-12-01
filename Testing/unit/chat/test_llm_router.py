@@ -7,6 +7,7 @@ import pytest
 from unittest.mock import patch, MagicMock
 from src.apps.chat.llm_router import (
     generate_llm_response,
+    is_gemini_3_or_newer,
     stream_llm_response,
     normalize_model_id,
 )
@@ -106,3 +107,31 @@ def test_llm_router_ollama_offline_error():
 
         assert "Local LLM service failure" in str(excinfo.value)
         assert "11434" in str(excinfo.value)
+
+
+def test_gemini_3_omits_explicit_temperature():
+    assert is_gemini_3_or_newer("gemini-3.5-flash-lite") is True
+    assert is_gemini_3_or_newer("gemini/gemini-3.7-flash") is True
+    assert is_gemini_3_or_newer("gemini/gemini-2.5-flash-lite") is False
+    assert is_gemini_3_or_newer("ollama/gemma4:12b-mlx") is False
+
+    with patch("src.apps.chat.llm_router.litellm.completion") as mock_completion:
+        mock_resp = MagicMock()
+        mock_resp.choices = [MagicMock(message=MagicMock(content="Gemini 3 response"))]
+        mock_completion.return_value = mock_resp
+
+        generate_llm_response(prompt="Test", model_id="gemini/gemini-3.5-flash-lite", temperature=0.2)
+        _, sync_kwargs = mock_completion.call_args
+        assert "temperature" not in sync_kwargs
+
+        mock_chunk = MagicMock()
+        mock_chunk.choices = [MagicMock(delta=MagicMock(content="Hi"))]
+        mock_completion.return_value = iter([mock_chunk])
+        list(stream_llm_response(prompt="Test", model_id="gemini-3.7-flash", temperature=0.2))
+        _, stream_kwargs = mock_completion.call_args
+        assert "temperature" not in stream_kwargs
+
+        mock_completion.return_value = mock_resp
+        generate_llm_response(prompt="Test", model_id="gemini/gemini-2.5-flash-lite", temperature=0.2)
+        _, v2_kwargs = mock_completion.call_args
+        assert v2_kwargs["temperature"] == 0.2

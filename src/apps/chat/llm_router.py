@@ -10,8 +10,10 @@ Dynamic LiteLLM Router for unified inference across model providers:
 import os
 import json
 import logging
+import re
 from typing import Any, Dict, Generator, Optional
 import litellm
+from src.apps.chat.model_discovery import discover_available_models, is_valid_gfs_model
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +60,48 @@ def normalize_model_id(model_id: str) -> str:
     return f"gemini/{model_str}"
 
 
+def is_gemini_3_or_newer(model_id: str) -> bool:
+    """Return True for Gemini 3+ models where explicit temperature < 1.0 or sampling params trigger warnings."""
+    canonical = normalize_model_id(model_id).lower()
+    model_name = canonical.split("/", 1)[-1].removeprefix("models/")
+    match = re.match(r"^gemini-(\d+)", model_name)
+    return bool(match and int(match.group(1)) >= 3)
+
+
+def _build_completion_kwargs(
+    prompt: str,
+    model_id: str,
+    system_prompt: str,
+    temperature: float,
+    max_tokens: int,
+    disable_thinking: bool,
+    extra_headers: Optional[Dict[str, Any]] = None,
+    stream: bool = False,
+) -> tuple[str, Dict[str, Any]]:
+    """Build shared LiteLLM completion keyword arguments."""
+    canonical_model = normalize_model_id(model_id)
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
+
+    kwargs: Dict[str, Any] = {
+        "model": canonical_model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "timeout": 60,
+    }
+    if not is_gemini_3_or_newer(canonical_model):
+        kwargs["temperature"] = temperature
+    if stream:
+        kwargs["stream"] = True
+    if disable_thinking and any(k in canonical_model.lower() for k in ["gemma", "deepseek", "mlx"]):
+        kwargs["extra_body"] = {"thinking": False}
+    if extra_headers:
+        kwargs["extra_headers"] = extra_headers
+    return canonical_model, kwargs
+
+
 def generate_llm_response(
     prompt: str,
     model_id: str = "gemini-2.5-flash-lite",
@@ -70,25 +114,16 @@ def generate_llm_response(
     """
     Generate synchronous response text using LiteLLM.
     """
-    canonical_model = normalize_model_id(model_id)
-    messages = []
-    if system_prompt:
-        messages.append({"role": "system", "content": system_prompt})
-    messages.append({"role": "user", "content": prompt})
-
-    kwargs: Dict[str, Any] = {
-        "model": canonical_model,
-        "messages": messages,
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-        "timeout": 60,
-    }
-
-    if disable_thinking and any(k in canonical_model.lower() for k in ["gemma", "deepseek", "mlx"]):
-        kwargs["extra_body"] = {"thinking": False}
-
-    if extra_headers:
-        kwargs["extra_headers"] = extra_headers
+    canonical_model, kwargs = _build_completion_kwargs(
+        prompt=prompt,
+        model_id=model_id,
+        system_prompt=system_prompt,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        disable_thinking=disable_thinking,
+        extra_headers=extra_headers,
+        stream=False,
+    )
 
     try:
         response = litellm.completion(**kwargs)
@@ -118,23 +153,15 @@ def stream_llm_response(
     """
     Generator yielding SSE-formatted token chunks for streaming HTTP responses.
     """
-    canonical_model = normalize_model_id(model_id)
-    messages = []
-    if system_prompt:
-        messages.append({"role": "system", "content": system_prompt})
-    messages.append({"role": "user", "content": prompt})
-
-    kwargs: Dict[str, Any] = {
-        "model": canonical_model,
-        "messages": messages,
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-        "stream": True,
-        "timeout": 60,
-    }
-
-    if disable_thinking and any(k in canonical_model.lower() for k in ["gemma", "deepseek", "mlx"]):
-        kwargs["extra_body"] = {"thinking": False}
+    canonical_model, kwargs = _build_completion_kwargs(
+        prompt=prompt,
+        model_id=model_id,
+        system_prompt=system_prompt,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        disable_thinking=disable_thinking,
+        stream=True,
+    )
 
     try:
         response_stream = litellm.completion(**kwargs)

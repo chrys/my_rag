@@ -1,0 +1,31 @@
+<div style="border: 1px solid var(--pico-card-border-color, #e2e8f0); border-radius: var(--pico-border-radius); padding: 1rem;">
+    <h4 style="margin-top: 0;">Run-over-Run Comparison</h4>
+    <p style="font-size: 0.83rem; color: var(--pico-muted-color);">
+        Baseline: <strong>{{ diff.baseline_run.started_at|date:"Y-m-d H:i" }}</strong> →
+        Candidate: <strong>{{ diff.candidate_run.started_at|date:"Y-m-d H:i" }}</strong> |
+        Regressed: <strong style="color: #dc2626;">{{ diff.regressed_count }}</strong> |
+        Improved: <strong style="color: #16a34a;">{{ diff.improved_count }}</strong>
+    </p>
+    <div style="overflow-x: auto;">
+        <table>
+            <thead>
+                <tr>
+                    <th>Change</th>
+                    <th>Question</th>
+                    <th>Baseline</th>
+                    <th>Candidate</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in diff.rows %}
+                <tr>
+                    <td><span class="badge {% if row.status_change == 'REGRESSED' %}badge-danger{% elif row.status_change == 'IMPROVED' %}badge-success{% else %}badge-secondary{% endif %}">{{ row.status_change }}</span></td>
+                    <td style="font-size: 0.82rem;">{{ row.question }}</td>
+                    <td style="font-size: 0.8rem;">{{ row.baseline_passed|yesno:"PASS,FAIL,—" }}</td>
+                    <td style="font-size: 0.8rem;">{{ row.candidate_passed|yesno:"PASS,FAIL,—" }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
