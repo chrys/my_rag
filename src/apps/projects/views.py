@@ -3,6 +3,7 @@ Project views for managing file search stores and projects
 """
 
 import math
+from typing import Any
 
 from django.shortcuts import render, redirect
 from django.http import HttpResponse
