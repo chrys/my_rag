@@ -22,6 +22,12 @@
     </div>
     {% endif %}
 
+    {% if hybrid_search_warning %}
+    <div style="padding: 0.75rem 1rem; background-color: #fef3c7; color: #92400e; border: 1px solid #f59e0b; border-radius: var(--pico-border-radius); margin-bottom: 1.25rem; font-size: 0.9rem; font-weight: 500;">
+        ⚠️ {{ hybrid_search_warning }}
+    </div>
+    {% endif %}
+
     <form hx-post="{% url 'projects:parameters' current_project.project_id %}" 
           hx-target="#dashboard-workspace" 
           hx-swap="innerHTML">
@@ -108,6 +114,97 @@
                 Project Active
             </label>
         </fieldset>
+
+        {% if current_project.storage_type == 'postgres' %}
+        <hr style="margin: 1.5rem 0;">
+        <section id="hybrid-search-config-section">
+            <label for="enable_hybrid_search" style="font-weight: 600; display: inline-flex; align-items: center; gap: 0.4rem;">
+                <input type="checkbox" id="enable_hybrid_search" name="enable_hybrid_search" {% if current_project.enable_hybrid_search %}checked{% endif %} style="margin: 0;">
+                <span>Hybrid Search (Vector + Keyword)</span>
+            </label>
+            <small style="display: block; color: var(--pico-muted-color); margin-bottom: 0.75rem;">
+                Combines semantic vector search with PostgreSQL full-text keyword matching via weighted RRF without re-embedding.
+            </small>
+            <details>
+                <summary style="cursor: pointer; font-size: 0.85rem; font-weight: 600;">Tuning Controls (Alpha, Sparse Top-K, Language Dictionary)</summary>
+                <div class="grid" style="margin-top: 0.75rem;">
+                    <div>
+                        <label for="hybrid_search_alpha">
+                            Alpha (Dense vs. Sparse Weight)
+                            <input type="number" id="hybrid_search_alpha" name="hybrid_search_alpha" min="0" max="1" step="0.05" value="{{ current_project.hybrid_search_alpha|default_if_none:0.5 }}">
+                        </label>
+                        <small style="color: var(--pico-muted-color);">Range 0.0–1.0 (0.0 = keyword only, 1.0 = vector only, 0.5 = balanced).</small>
+                    </div>
+                    <div>
+                        <label for="hybrid_sparse_top_k">
+                            Sparse Top-K
+                            <input type="number" id="hybrid_sparse_top_k" name="hybrid_sparse_top_k" min="1" max="50" step="1" value="{{ current_project.hybrid_sparse_top_k|default_if_none:10 }}">
+                        </label>
+                        <small style="color: var(--pico-muted-color);">Range 1–50 candidate chunks fetched per keyword query.</small>
+                    </div>
+                    <div>
+                        <label for="hybrid_text_search_config">
+                            Language Dictionary
+                            <select id="hybrid_text_search_config" name="hybrid_text_search_config">
+                                <option value="english" {% if current_project.hybrid_text_search_config == 'english' or not current_project.hybrid_text_search_config %}selected{% endif %}>English</option>
+                                <option value="simple" {% if current_project.hybrid_text_search_config == 'simple' %}selected{% endif %}>Simple (Language-Agnostic)</option>
+                                <option value="greek" {% if current_project.hybrid_text_search_config == 'greek' %}selected{% endif %}>Greek</option>
+                                <option value="spanish" {% if current_project.hybrid_text_search_config == 'spanish' %}selected{% endif %}>Spanish</option>
+                            </select>
+                        </label>
+                        <small style="color: var(--pico-muted-color);">FTS stemming dictionary; switching rebuilds the GIN index without re-embedding.</small>
+                    </div>
+                </div>
+            </details>
+        </section>
+
+        <hr style="margin: 1.5rem 0;">
+        <section id="reranking-config-section">
+            <label for="enable_reranking" style="font-weight: 600; display: inline-flex; align-items: center; gap: 0.4rem;">
+                <input type="checkbox" id="enable_reranking" name="enable_reranking" {% if current_project.enable_reranking %}checked{% endif %} style="margin: 0;">
+                <span>Post-Retrieval Reranking</span>
+            </label>
+            <small style="display: block; color: var(--pico-muted-color); margin-bottom: 0.75rem;">
+                Widens initial retrieval and scores candidates directly against the user query before CRAG and synthesis.
+            </small>
+            <details>
+                <summary style="cursor: pointer; font-size: 0.85rem; font-weight: 600;">Tuning Controls (Provider, Initial Top-K, Final Top-N, Min Score)</summary>
+                <div class="grid" style="margin-top: 0.75rem;">
+                    <div>
+                        <label for="reranker_provider">
+                            Provider
+                            <select id="reranker_provider" name="reranker_provider">
+                                <option value="decisions" {% if current_project.reranker_provider == 'decisions' or not current_project.reranker_provider %}selected{% endif %}>Gemini Decisions API (Zero Output Tokens)</option>
+                                <option value="litellm" {% if current_project.reranker_provider == 'litellm' %}selected{% endif %}>LiteLLM JSON Judge (Project Model)</option>
+                            </select>
+                        </label>
+                        <small style="color: var(--pico-muted-color);">Single-pass batched scoring provider.</small>
+                    </div>
+                    <div>
+                        <label for="rerank_initial_top_k">
+                            Initial Top-K
+                            <input type="number" id="rerank_initial_top_k" name="rerank_initial_top_k" min="3" max="50" step="1" value="{{ current_project.rerank_initial_top_k|default_if_none:15 }}">
+                        </label>
+                        <small style="color: var(--pico-muted-color);">Range 3–50 initial candidate chunks retrieved.</small>
+                    </div>
+                    <div>
+                        <label for="rerank_top_n">
+                            Final Top-N
+                            <input type="number" id="rerank_top_n" name="rerank_top_n" min="1" max="20" step="1" value="{{ current_project.rerank_top_n|default_if_none:5 }}">
+                        </label>
+                        <small style="color: var(--pico-muted-color);">Range 1–20 (must be &le; Initial Top-K).</small>
+                    </div>
+                    <div>
+                        <label for="rerank_min_score">
+                            Min Relevance Score
+                            <input type="number" id="rerank_min_score" name="rerank_min_score" min="0" max="4" step="0.1" value="{{ current_project.rerank_min_score|default_if_none:1.5 }}">
+                        </label>
+                        <small style="color: var(--pico-muted-color);">Range 0.0–4.0 (retains top-1 fallback if all fall below).</small>
+                    </div>
+                </div>
+            </details>
+        </section>
+        {% endif %}
 
         {% if current_project.storage_type == 'postgres' and decision_config %}
         <hr style="margin: 1.5rem 0;">

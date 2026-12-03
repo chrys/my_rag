@@ -84,8 +84,8 @@
                         <span class="span-type-badge type-{{ s.span_type|lower|default:'agent_step' }}">
                             {{ s.span_type|default:"STEP" }}
                         </span>
-                        <span class="span-name" title="{{ s.span_id }}">
-                            {{ s.span_id|slice:"-25:" }}
+                        <span class="span-name" title="{{ s.name|default:s.span_id }}">
+                            {% if s.name %}{{ s.name }}{% else %}{{ s.span_id|slice:"-25:" }}{% endif %}
                         </span>
                     </div>
                     <div class="waterfall-track">
@@ -111,6 +111,13 @@
                     {% if s.parent_id %}
                     <div style="font-size: 0.75rem; margin-bottom: 0.35rem;">
                         <strong>Parent Span:</strong> <code style="font-size: 0.72rem;">{{ s.parent_id }}</code>
+                    </div>
+                    {% endif %}
+                    {% if s.details %}
+                    <div class="drawer-meta-grid" style="margin-top: 0.35rem;">
+                        {% for k, v in s.details.items %}
+                        <div><strong>{{ k }}:</strong> <code style="font-size: 0.72rem;">{{ v }}</code></div>
+                        {% endfor %}
                     </div>
                     {% endif %}
                     {% if s.error %}

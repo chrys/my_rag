@@ -2,9 +2,33 @@
 Project models for managing file search stores and projects
 """
 
+import math
+
 from django.db import models
 from django.contrib.auth.models import User
 from django.utils.safestring import mark_safe
+
+
+def parse_hybrid_alpha(value) -> float:
+    """Parse and validate Hybrid Search alpha within [0.0, 1.0]."""
+    try:
+        alpha = float(value)
+        if math.isfinite(alpha) and 0.0 <= alpha <= 1.0:
+            return alpha
+    except (TypeError, ValueError):
+        pass
+    raise ValueError("Hybrid search alpha must be a finite number between 0.0 and 1.0.")
+
+
+def parse_hybrid_sparse_top_k(value) -> int:
+    """Parse and validate Hybrid Search sparse top-K within [1, 50]."""
+    try:
+        sparse_k = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Hybrid sparse top-K must be an integer between 1 and 50.") from exc
+    if not (1 <= sparse_k <= 50):
+        raise ValueError("Hybrid sparse top-K must be between 1 and 50.")
+    return sparse_k
 
 
 class Project(models.Model):
@@ -111,6 +135,60 @@ class Project(models.Model):
         help_text="Enable Adaptive HyDE (Hypothetical Document Embeddings)"
     )
 
+    HYBRID_TEXT_SEARCH_CONFIG_CHOICES = [
+        ("english", "English"),
+        ("simple", "Simple (Language-Agnostic)"),
+        ("greek", "Greek"),
+        ("spanish", "Spanish"),
+    ]
+
+    enable_hybrid_search = models.BooleanField(
+        default=False,
+        help_text="Enable PostgreSQL Hybrid Search (dense vector + GIN full-text search with RRF).",
+    )
+    hybrid_search_alpha = models.FloatField(
+        default=0.5,
+        help_text="Weight between dense semantic rank (1.0) and sparse keyword rank (0.0) in RRF (0.0 to 1.0).",
+    )
+    hybrid_sparse_top_k = models.PositiveIntegerField(
+        default=10,
+        help_text="Candidate chunks fetched from PostgreSQL full-text search (1 to 50).",
+    )
+    hybrid_text_search_config = models.CharField(
+        max_length=32,
+        choices=HYBRID_TEXT_SEARCH_CONFIG_CHOICES,
+        default="english",
+        help_text="PostgreSQL FTS text search configuration dictionary.",
+    )
+
+    RERANKER_PROVIDER_CHOICES = [
+        ("decisions", "Gemini Decisions API"),
+        ("litellm", "LiteLLM JSON Judge"),
+    ]
+
+    enable_reranking = models.BooleanField(
+        default=False,
+        help_text="Enable Post-Retrieval Reranking over retrieved PostgreSQL candidate chunks.",
+    )
+    reranker_provider = models.CharField(
+        max_length=32,
+        choices=RERANKER_PROVIDER_CHOICES,
+        default="decisions",
+        help_text="Reranker backend provider: 'decisions' (gemini-decision-1) or 'litellm' (JSON judge).",
+    )
+    rerank_initial_top_k = models.PositiveIntegerField(
+        default=15,
+        help_text="Initial candidate chunks retrieved before reranking (3 to 50).",
+    )
+    rerank_top_n = models.PositiveIntegerField(
+        default=5,
+        help_text="Maximum top reranked chunks passed to CRAG and synthesis (1 to 20).",
+    )
+    rerank_min_score = models.FloatField(
+        default=1.5,
+        help_text="Minimum relevance score (0.0 to 4.0) to retain a chunk (top-1 always preserved as fallback).",
+    )
+
     # Monitor Alerting Thresholds
     thumbs_down_spike_threshold = models.FloatField(
         default=20.0,
@@ -172,6 +250,68 @@ class Project(models.Model):
         if not self.custom_prompt:
             self.allow_api_custom_prompt = False
 
+        if self.storage_type != "postgres":
+            self.enable_hybrid_search = False
+            self.enable_reranking = False
+
+        for field_name, validator in (
+            ("hybrid_search_alpha", parse_hybrid_alpha),
+            ("hybrid_sparse_top_k", parse_hybrid_sparse_top_k),
+        ):
+            try:
+                validator(getattr(self, field_name))
+            except ValueError as exc:
+                raise ValidationError({field_name: str(exc)})
+
+        allowed_fts_configs = {choice[0] for choice in self.HYBRID_TEXT_SEARCH_CONFIG_CHOICES}
+        if self.hybrid_text_search_config not in allowed_fts_configs:
+            raise ValidationError({
+                "hybrid_text_search_config": "Hybrid text search config must be one of: english, simple, greek, spanish."
+            })
+
+        allowed_rerankers = {choice[0] for choice in self.RERANKER_PROVIDER_CHOICES}
+        if self.reranker_provider not in allowed_rerankers:
+            raise ValidationError({
+                "reranker_provider": "Reranker provider must be one of: decisions, litellm."
+            })
+
+        try:
+            rerank_init_k = int(self.rerank_initial_top_k)
+        except (TypeError, ValueError):
+            raise ValidationError({
+                "rerank_initial_top_k": "Rerank initial top-K must be an integer between 3 and 50."
+            })
+        if not (3 <= rerank_init_k <= 50):
+            raise ValidationError({
+                "rerank_initial_top_k": "Rerank initial top-K must be between 3 and 50."
+            })
+
+        try:
+            rerank_n = int(self.rerank_top_n)
+        except (TypeError, ValueError):
+            raise ValidationError({
+                "rerank_top_n": "Rerank top-N must be an integer between 1 and 20."
+            })
+        if not (1 <= rerank_n <= 20):
+            raise ValidationError({
+                "rerank_top_n": "Rerank top-N must be between 1 and 20."
+            })
+        if rerank_n > rerank_init_k:
+            raise ValidationError({
+                "rerank_top_n": "Rerank top-N cannot exceed Rerank initial top-K."
+            })
+
+        try:
+            min_score = float(self.rerank_min_score)
+        except (TypeError, ValueError):
+            raise ValidationError({
+                "rerank_min_score": "Rerank min score must be a finite number between 0.0 and 4.0."
+            })
+        if not math.isfinite(min_score) or not (0.0 <= min_score <= 4.0):
+            raise ValidationError({
+                "rerank_min_score": "Rerank min score must be a finite number between 0.0 and 4.0."
+            })
+
         if self.pk:
             original = Project.objects.filter(pk=self.pk).values("embedding_model", "document_count").first()
             if original and (original["document_count"] > 0 or self.document_count > 0):
@@ -212,6 +352,10 @@ class Project(models.Model):
             
         if not self.custom_prompt:
             self.allow_api_custom_prompt = False
+
+        if self.storage_type != "postgres":
+            self.enable_hybrid_search = False
+            self.enable_reranking = False
 
         super().save(*args, **kwargs)
 

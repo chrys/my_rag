@@ -182,7 +182,14 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Project'
+                allOf:
+                  - $ref: '#/components/schemas/Project'
+                  - type: object
+                    properties:
+                      hybrid_search_warning:
+                        type: string
+                        nullable: true
+                        description: Non-fatal warning if PostgreSQL Hybrid Search schema backfill failed on save
         '400':
           description: Invalid input or unsupported storage type
           content:
@@ -289,7 +296,14 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Project'
+                allOf:
+                  - $ref: '#/components/schemas/Project'
+                  - type: object
+                    properties:
+                      hybrid_search_warning:
+                        type: string
+                        nullable: true
+                        description: Non-fatal warning if PostgreSQL Hybrid Search schema backfill/rebuild failed on save
     patch:
       summary: Partially Update Project
       description: Partially update project settings.
@@ -313,7 +327,14 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Project'
+                allOf:
+                  - $ref: '#/components/schemas/Project'
+                  - type: object
+                    properties:
+                      hybrid_search_warning:
+                        type: string
+                        nullable: true
+                        description: Non-fatal warning if PostgreSQL Hybrid Search schema backfill/rebuild failed on save
     delete:
       summary: Delete Project
       description: Permanently delete a project and associated resources.
@@ -1355,6 +1376,7 @@ paths:
   /eval-triage/:
     get:
       summary: List Thumbs-Down Feedback Triage Queue
+      description: Returns thumbs-down triage queue items accessible to administrators or project owners (scoped to owned projects).
       operationId: listFeedbackTriage
       tags:
         - Evaluation
@@ -1372,10 +1394,13 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/FeedbackTriage'
+        '403':
+          description: Authentication required
 
   /eval-triage/{id}/approve/:
     post:
       summary: Approve Triage Item and Ingest Correction
+      description: Approves a triage item and ingests the verified authoritative answer into verified_corrections.md and the REGRESSION suite (accessible to administrators and project owners).
       operationId: approveFeedbackTriage
       tags:
         - Evaluation
@@ -1406,10 +1431,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VerifiedCorrection'
+        '403':
+          description: Project ownership or administrator privileges required
 
   /eval-triage/{id}/dismiss/:
     post:
       summary: Dismiss Triage Item
+      description: Dismisses a triage item (accessible to administrators and project owners).
       operationId: dismissFeedbackTriage
       tags:
         - Evaluation
@@ -1427,10 +1455,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FeedbackTriage'
+        '403':
+          description: Project ownership or administrator privileges required
 
   /eval-corrections/:
     get:
       summary: List Verified Corrections
+      description: Returns verified corrections for projects owned by the authenticated user (or all projects for administrators). Supports optional `project_id` and `is_active` filtering.
       operationId: listVerifiedCorrections
       tags:
         - Evaluation
@@ -1439,6 +1470,11 @@ paths:
           in: query
           schema:
             type: string
+        - name: is_active
+          in: query
+          description: Optional boolean filter (`true` or `false`) for active vs. rolled-back corrections.
+          schema:
+            type: boolean
       responses:
         '200':
           description: List of verified corrections
@@ -1448,8 +1484,11 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/VerifiedCorrection'
+        '403':
+          description: Forbidden for non-owners on unassigned or unowned projects
     post:
       summary: Submit and Ingest Verified Correction
+      description: Creates and indexes a direct verified correction for a project owned by the authenticated user (or any project for administrators).
       operationId: createVerifiedCorrection
       tags:
         - Evaluation
@@ -1479,10 +1518,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VerifiedCorrection'
+        '403':
+          description: Forbidden for non-owners on unassigned or unowned projects
 
   /eval-corrections/{id}/rollback/:
     post:
       summary: Rollback Verified Correction
+      description: Deactivates an active verified correction and removes its indexed vector entry for a project owned by the authenticated user (or any project for administrators).
       operationId: rollbackVerifiedCorrection
       tags:
         - Evaluation
@@ -1500,6 +1542,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VerifiedCorrection'
+        '403':
+          description: Forbidden for non-owners on unassigned or unowned projects
 
   /eval-corrections/bulk-export/:
     get:
@@ -1896,6 +1940,56 @@ components:
           type: integer
           readOnly: true
           example: 12
+        enable_hybrid_search:
+          type: boolean
+          default: false
+          description: Master switch for PostgreSQL Hybrid Search (vector + GIN full-text search with RRF)
+        hybrid_search_alpha:
+          type: number
+          format: float
+          minimum: 0.0
+          maximum: 1.0
+          default: 0.5
+          description: Weight between dense vector rank (1.0) and sparse keyword rank (0.0) in RRF
+        hybrid_sparse_top_k:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 10
+          description: Candidate chunks fetched from PostgreSQL full-text search
+        hybrid_text_search_config:
+          type: string
+          enum: [english, simple, greek, spanish]
+          default: english
+          description: PostgreSQL full-text search language dictionary
+        enable_reranking:
+          type: boolean
+          default: false
+          description: Master switch for Post-Retrieval Reranking on PostgreSQL projects
+        reranker_provider:
+          type: string
+          enum: [decisions, litellm]
+          default: decisions
+          description: Reranker backend provider (decisions or litellm JSON judge)
+        rerank_initial_top_k:
+          type: integer
+          minimum: 3
+          maximum: 50
+          default: 15
+          description: Initial candidate chunks retrieved before reranking
+        rerank_top_n:
+          type: integer
+          minimum: 1
+          maximum: 20
+          default: 5
+          description: Maximum top reranked chunks passed to CRAG and synthesis (<= rerank_initial_top_k)
+        rerank_min_score:
+          type: number
+          format: float
+          minimum: 0.0
+          maximum: 4.0
+          default: 1.5
+          description: Minimum relevance score (0.0-4.0) to retain a chunk (top-1 fallback preserved)
         last_indexed_at:
           type: string
           format: date-time
@@ -1959,6 +2053,47 @@ components:
         description:
           type: string
           example: "Legal terms, NDAs, and contract templates."
+        enable_hybrid_search:
+          type: boolean
+          default: false
+        hybrid_search_alpha:
+          type: number
+          format: float
+          minimum: 0.0
+          maximum: 1.0
+          default: 0.5
+        hybrid_sparse_top_k:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 10
+        hybrid_text_search_config:
+          type: string
+          enum: [english, simple, greek, spanish]
+          default: english
+        enable_reranking:
+          type: boolean
+          default: false
+        reranker_provider:
+          type: string
+          enum: [decisions, litellm]
+          default: decisions
+        rerank_initial_top_k:
+          type: integer
+          minimum: 3
+          maximum: 50
+          default: 15
+        rerank_top_n:
+          type: integer
+          minimum: 1
+          maximum: 20
+          default: 5
+        rerank_min_score:
+          type: number
+          format: float
+          minimum: 0.0
+          maximum: 4.0
+          default: 1.5
 
     ProjectUpdate:
       type: object
@@ -1969,6 +2104,38 @@ components:
           type: string
         is_active:
           type: boolean
+        enable_hybrid_search:
+          type: boolean
+        hybrid_search_alpha:
+          type: number
+          format: float
+          minimum: 0.0
+          maximum: 1.0
+        hybrid_sparse_top_k:
+          type: integer
+          minimum: 1
+          maximum: 50
+        hybrid_text_search_config:
+          type: string
+          enum: [english, simple, greek, spanish]
+        enable_reranking:
+          type: boolean
+        reranker_provider:
+          type: string
+          enum: [decisions, litellm]
+        rerank_initial_top_k:
+          type: integer
+          minimum: 3
+          maximum: 50
+        rerank_top_n:
+          type: integer
+          minimum: 1
+          maximum: 20
+        rerank_min_score:
+          type: number
+          format: float
+          minimum: 0.0
+          maximum: 4.0
 
     SystemPrompt:
       type: object
@@ -2607,6 +2774,18 @@ components:
         reply:
           type: string
           readOnly: true
+        reviewed_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
 
     VerifiedCorrection:
       type: object
@@ -2616,14 +2795,31 @@ components:
           format: uuid
         project:
           type: integer
+        triage:
+          type: string
+          format: uuid
+          nullable: true
+        feedback:
+          type: integer
+          nullable: true
         question:
           type: string
         rag_answer:
           type: string
         right_answer:
           type: string
+        approved_by:
+          type: integer
+          nullable: true
+        approved_by_username:
+          type: string
+          nullable: true
         is_active:
           type: boolean
         approved_at:
           type: string
           format: date-time
+        rolled_back_at:
+          type: string
+          format: date-time
+          nullable: true

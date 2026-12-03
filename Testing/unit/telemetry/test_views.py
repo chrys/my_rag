@@ -100,6 +100,16 @@ class TestTelemetryInboxViews:
         content = response.content.decode()
         assert "Monitoring &amp; Telemetry" in content or "Monitoring & Telemetry" in content
         assert "Total Traces" in content
+        assert 'hx-target="#monitor-section"' in content
+
+        for active_tab, active_label in (("errors", "Errors &amp; Spikes"), ("queries", "Queries")):
+            sub_resp = client.get(url, {"subtab": active_tab}, HTTP_HX_REQUEST="true")
+            assert sub_resp.status_code == 200
+            sub_html = sub_resp.content.decode()
+            active_btn = sub_html.split(active_label)[0].rsplit("<button", 1)[1]
+            int_btn = sub_html.split("Integrations")[0].rsplit("<button", 1)[1]
+            assert 'class="primary"' in active_btn
+            assert 'class="outline secondary"' in int_btn
 
     def test_unauthenticated_redirect(self, setup_data):
         anon_client = Client()

@@ -59,6 +59,37 @@ class ProjectViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         """Set the user to the authenticated user on create"""
         serializer.save(user=self.request.user)
+
+    def _sync_hybrid_and_serialize(self, instance, previous_config=None):
+        """Sync Hybrid Search schema and return serialized payload with any non-fatal warning."""
+        from src.apps.projects.hybrid_services import sync_project_hybrid_schema
+
+        _, warning = sync_project_hybrid_schema(instance, previous_config=previous_config)
+        payload = dict(self.get_serializer(instance).data)
+        if warning:
+            payload["hybrid_search_warning"] = warning
+        return payload
+
+    def create(self, request, *args, **kwargs):
+        """Create a project, trigger Hybrid Search schema backfill, and surface non-fatal warnings."""
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        self.perform_create(serializer)
+        payload = self._sync_hybrid_and_serialize(serializer.instance)
+        headers = self.get_success_headers(payload)
+        return Response(payload, status=status.HTTP_201_CREATED, headers=headers)
+
+    def update(self, request, *args, **kwargs):
+        """Update a project, sync Hybrid Search schema changes, and attach non-fatal warnings."""
+        partial = kwargs.pop('partial', False)
+        instance = self.get_object()
+        previous_config = instance.hybrid_text_search_config
+        serializer = self.get_serializer(instance, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        self.perform_update(serializer)
+        instance.refresh_from_db()
+        payload = self._sync_hybrid_and_serialize(instance, previous_config=previous_config)
+        return Response(payload)
     
     def get_object(self):
         """

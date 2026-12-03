@@ -24,6 +24,18 @@ DECISION_FORM_FIELD_MAP = {
     "decisions_injection_threshold": "injection_threshold",
 }
 
+_OPTIONAL_PARAMETER_DEFAULTS = (
+    ("thumbs_down_spike_threshold", 20.0),
+    ("thumbs_down_min_daily_votes", 5),
+    ("hybrid_search_alpha", 0.5),
+    ("hybrid_sparse_top_k", 10),
+    ("hybrid_text_search_config", "english"),
+    ("reranker_provider", "decisions"),
+    ("rerank_initial_top_k", 15),
+    ("rerank_top_n", 5),
+    ("rerank_min_score", 1.5),
+)
+
 
 class ProjectAdminForm(forms.ModelForm):
     custom_prompt_text = forms.CharField(
@@ -138,7 +150,7 @@ class ProjectAdminForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        for fname in ("thumbs_down_spike_threshold", "thumbs_down_min_daily_votes"):
+        for fname, _ in _OPTIONAL_PARAMETER_DEFAULTS:
             if fname in self.fields:
                 self.fields[fname].required = False
         if self.instance and self.instance.pk:
@@ -166,11 +178,13 @@ class ProjectAdminForm(forms.ModelForm):
 
     def clean(self):
         cleaned_data = super().clean()
-        if cleaned_data.get("thumbs_down_spike_threshold") is None:
-            cleaned_data["thumbs_down_spike_threshold"] = getattr(self.instance, "thumbs_down_spike_threshold", 20.0)
-        if cleaned_data.get("thumbs_down_min_daily_votes") is None:
-            cleaned_data["thumbs_down_min_daily_votes"] = getattr(self.instance, "thumbs_down_min_daily_votes", 5)
+        for fname, default in _OPTIONAL_PARAMETER_DEFAULTS:
+            if cleaned_data.get(fname) in (None, ""):
+                cleaned_data[fname] = getattr(self.instance, fname, default)
         storage_type = cleaned_data.get('storage_type')
+        if storage_type != 'postgres':
+            cleaned_data['enable_hybrid_search'] = False
+            cleaned_data['enable_reranking'] = False
         if storage_type == 'google':
             cleaned_data['use_hyde'] = False
             cleaned_data['response_mode'] = 'compact'
@@ -251,6 +265,15 @@ class ProjectAdmin(ModelAdmin):
                     "storage_type",
                     "response_mode",
                     "use_hyde",
+                    "enable_hybrid_search",
+                    "hybrid_search_alpha",
+                    "hybrid_sparse_top_k",
+                    "hybrid_text_search_config",
+                    "enable_reranking",
+                    "reranker_provider",
+                    "rerank_initial_top_k",
+                    "rerank_top_n",
+                    "rerank_min_score",
                     "description",
                     "is_active",
                     "embedding_model",
@@ -339,6 +362,23 @@ class ProjectAdmin(ModelAdmin):
         from django.utils.safestring import mark_safe
         return mark_safe(render_to_string("admin/projects/project_apikey_tab.html", {"project": obj}))
     api_key_manager.short_description = "API Key Manager"
+
+    def save_model(self, request, obj, form, change):
+        """Run save-time Hybrid Search schema synchronization and warn on failure."""
+        from django.contrib import messages
+        from src.apps.projects.hybrid_services import sync_project_hybrid_schema
+
+        previous_config = (
+            Project.objects.filter(pk=obj.pk).values_list("hybrid_text_search_config", flat=True).first()
+            if change and obj.pk
+            else None
+        )
+        super().save_model(request, obj, form, change)
+        info_msg, warn_msg = sync_project_hybrid_schema(obj, previous_config=previous_config)
+        if warn_msg:
+            self.message_user(request, warn_msg, level=messages.WARNING)
+        elif info_msg:
+            self.message_user(request, info_msg, level=messages.INFO)
 
     def feedback_manager(self, obj):
         """

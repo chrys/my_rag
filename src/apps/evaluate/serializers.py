@@ -203,6 +203,12 @@ class FeedbackTriageSerializer(serializers.ModelSerializer):
 class VerifiedCorrectionSerializer(serializers.ModelSerializer):
     """Serializer for VerifiedCorrection records."""
 
+    approved_by_username = serializers.CharField(
+        source="approved_by.username",
+        read_only=True,
+        default=None,
+    )
+
     class Meta:
         model = VerifiedCorrection
         fields = [
@@ -216,8 +222,16 @@ class VerifiedCorrectionSerializer(serializers.ModelSerializer):
             "rag_answer",
             "right_answer",
             "approved_by",
+            "approved_by_username",
             "is_active",
             "approved_at",
             "rolled_back_at",
         ]
-        read_only_fields = ["approved_at", "rolled_back_at", "document", "regression_case", "approved_by"]
+        read_only_fields = [
+            "approved_at",
+            "rolled_back_at",
+            "document",
+            "regression_case",
+            "approved_by",
+            "approved_by_username",
+        ]

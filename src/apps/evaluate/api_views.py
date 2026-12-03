@@ -4,7 +4,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
-from src.apps.api.permissions import IsAdminUserOnly
+from src.apps.api.permissions import IsAdminOrProjectOwner, IsAdminUserOnly
 from .feedback_triage_services import (
     approve_and_ingest_correction,
     bulk_ingest_corrections,
@@ -48,6 +48,14 @@ def _is_admin(user) -> bool:
 
 def _check_project_ownership(user, project) -> None:
     if project and project.user and project.user != user and not _is_admin(user):
+        raise PermissionDenied("You do not have permission to access this project.")
+
+
+def _assert_project_owner_or_admin(user, project) -> None:
+    """Require administrator privileges or explicit ownership of `project`."""
+    if _is_admin(user):
+        return
+    if not project or project.user_id != getattr(user, "id", None):
         raise PermissionDenied("You do not have permission to access this project.")
 
 
@@ -203,7 +211,7 @@ class FeedbackTriageViewSet(viewsets.ModelViewSet):
 
     queryset = FeedbackTriage.objects.all()
     serializer_class = FeedbackTriageSerializer
-    permission_classes = [IsAdminUserOnly]
+    permission_classes = [IsAdminOrProjectOwner]
 
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
@@ -217,6 +225,15 @@ class FeedbackTriageViewSet(viewsets.ModelViewSet):
         if project_id:
             qs = qs.filter(project__project_id=project_id)
         return qs
+
+    def perform_create(self, serializer):
+        _assert_project_owner_or_admin(self.request.user, serializer.validated_data.get("project"))
+        serializer.save()
+
+    def perform_update(self, serializer):
+        target_project = serializer.validated_data.get("project", serializer.instance.project)
+        _assert_project_owner_or_admin(self.request.user, target_project)
+        serializer.save()
 
     @action(detail=True, methods=["post"])
     def approve(self, request, pk=None):
@@ -248,25 +265,31 @@ class VerifiedCorrectionViewSet(viewsets.ModelViewSet):
 
     queryset = VerifiedCorrection.objects.all()
     serializer_class = VerifiedCorrectionSerializer
-    permission_classes = [IsAdminUserOnly]
+    permission_classes = [IsAdminOrProjectOwner]
 
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return VerifiedCorrection.objects.none()
-        qs = VerifiedCorrection.objects.all() if _is_admin(self.request.user) else VerifiedCorrection.objects.filter(project__user=self.request.user)
+        base_qs = VerifiedCorrection.objects.select_related("project", "approved_by")
+        qs = base_qs if _is_admin(self.request.user) else base_qs.filter(project__user=self.request.user)
         project_id = self.request.query_params.get("project_id")
         if project_id:
             qs = qs.filter(project__project_id=project_id)
+        raw_active = (self.request.query_params.get("is_active") or "").strip().lower()
+        if raw_active in ("true", "1"):
+            qs = qs.filter(is_active=True)
+        elif raw_active in ("false", "0"):
+            qs = qs.filter(is_active=False)
         return qs
 
     def create(self, request, *args, **kwargs):
         from src.apps.projects.models import Project
 
         proj_ref = request.data.get("project")
-        project = Project.objects.filter(project_id=proj_ref).first() or Project.objects.filter(pk=proj_ref).first()
+        project = self._resolve_project(proj_ref)
         if not project:
             return Response({"error": "Valid project is required"}, status=status.HTTP_400_BAD_REQUEST)
-        _check_project_ownership(request.user, project)
+        _assert_project_owner_or_admin(request.user, project)
         question = (request.data.get("question") or "").strip()
         right_answer = (request.data.get("right_answer") or "").strip()
         if not question or not right_answer:
@@ -279,6 +302,11 @@ class VerifiedCorrectionViewSet(viewsets.ModelViewSet):
             reviewer=request.user,
         )
         return Response(self.get_serializer(correction).data, status=status.HTTP_201_CREATED)
+
+    def perform_update(self, serializer):
+        target_project = serializer.validated_data.get("project", serializer.instance.project)
+        _assert_project_owner_or_admin(self.request.user, target_project)
+        serializer.save()
 
     @action(detail=True, methods=["post"])
     def rollback(self, request, pk=None):
@@ -318,7 +346,7 @@ class VerifiedCorrectionViewSet(viewsets.ModelViewSet):
         project = self._resolve_project(proj_ref)
         if not project:
             return Response({"error": "Valid project_id is required"}, status=status.HTTP_400_BAD_REQUEST)
-        _check_project_ownership(request.user, project)
+        _assert_project_owner_or_admin(request.user, project)
 
         if request.method == "POST":
             triage_ids = self._extract_id_list(request.data.get("triage_ids"))
@@ -353,7 +381,7 @@ class VerifiedCorrectionViewSet(viewsets.ModelViewSet):
         project = self._resolve_project(proj_ref)
         if not project:
             return Response({"error": "Valid project_id is required"}, status=status.HTTP_400_BAD_REQUEST)
-        _check_project_ownership(request.user, project)
+        _assert_project_owner_or_admin(request.user, project)
 
         uploaded = request.FILES.get("file") or request.FILES.get("csv_file")
         if uploaded is not None:

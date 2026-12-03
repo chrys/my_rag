@@ -11,27 +11,27 @@
             <button type="button"
                     class="{% if monitor_subtab == 'integrations' or not monitor_subtab %}primary{% else %}outline secondary{% endif %}"
                     style="padding: 0.35rem 0.85rem; font-size: 0.82rem;"
-                    hx-get="{% url 'monitor_integrations' current_project.project_id %}"
-                    hx-target="#monitor-subtab-stage"
-                    hx-swap="innerHTML"
+                    hx-get="{% url 'projects:monitor' current_project.project_id %}?subtab=integrations"
+                    hx-target="#monitor-section"
+                    hx-swap="outerHTML"
                     hx-push-url="{% url 'projects:dashboard' %}?project_id={{ current_project.project_id }}&tab=monitor&subtab=integrations">
                 🔌 Integrations
             </button>
             <button type="button"
                     class="{% if monitor_subtab == 'errors' %}primary{% else %}outline secondary{% endif %}"
                     style="padding: 0.35rem 0.85rem; font-size: 0.82rem;"
-                    hx-get="{% url 'monitor_errors' current_project.project_id %}"
-                    hx-target="#monitor-subtab-stage"
-                    hx-swap="innerHTML"
+                    hx-get="{% url 'projects:monitor' current_project.project_id %}?subtab=errors"
+                    hx-target="#monitor-section"
+                    hx-swap="outerHTML"
                     hx-push-url="{% url 'projects:dashboard' %}?project_id={{ current_project.project_id }}&tab=monitor&subtab=errors">
                 🚨 Errors &amp; Spikes
             </button>
             <button type="button"
                     class="{% if monitor_subtab == 'queries' %}primary{% else %}outline secondary{% endif %}"
                     style="padding: 0.35rem 0.85rem; font-size: 0.82rem;"
-                    hx-get="{% url 'monitor_queries' current_project.project_id %}"
-                    hx-target="#monitor-subtab-stage"
-                    hx-swap="innerHTML"
+                    hx-get="{% url 'projects:monitor' current_project.project_id %}?subtab=queries"
+                    hx-target="#monitor-section"
+                    hx-swap="outerHTML"
                     hx-push-url="{% url 'projects:dashboard' %}?project_id={{ current_project.project_id }}&tab=monitor&subtab=queries">
                 💬 Queries
             </button>

@@ -19,6 +19,9 @@ from django.utils import timezone
 from src.apps.chat.llm_router import generate_llm_response
 from src.apps.chat.prompt_service import compose_rag_prompts, get_base_project_prompt
 from src.apps.decisions.client import DecisionsAPIClient
+from src.apps.decisions.reranker import ProjectRerankPostprocessor, RerankConfig
+from src.apps.documents import hybrid_search
+from src.apps.documents.hybrid_search import HybridSearchConfig
 from src.apps.documents.services import get_vector_store
 from src.apps.evaluate.eval_services import (
     is_decisions_enabled_for_project,
@@ -103,6 +106,10 @@ def build_project_config_snapshot(project: Project, top_k: int = 5) -> Dict[str,
     """Capture immutable project configuration at EvalRun creation/execution time."""
     base_prompt = get_base_project_prompt(project) or ""
     prompt_hash = hashlib.sha256(base_prompt.encode("utf-8")).hexdigest()[:16] if base_prompt else ""
+    hybrid_cfg = HybridSearchConfig.from_project(project)
+    hybrid_enabled = bool(project.storage_type == "postgres" and hybrid_cfg.enabled)
+    rerank_cfg = RerankConfig.from_project(project)
+    reranking_enabled = bool(project.storage_type == "postgres" and rerank_cfg.enabled)
     return {
         "llm_model": project.llm_model,
         "response_mode": project.response_mode,
@@ -110,6 +117,15 @@ def build_project_config_snapshot(project: Project, top_k: int = 5) -> Dict[str,
         "decisions_enabled": is_decisions_enabled_for_project(project),
         "system_prompt_hash": prompt_hash,
         "top_k": int(top_k),
+        "hybrid_search_enabled": hybrid_enabled,
+        "hybrid_search_alpha": hybrid_cfg.alpha,
+        "hybrid_sparse_top_k": hybrid_cfg.sparse_top_k,
+        "hybrid_text_search_config": hybrid_cfg.text_search_config,
+        "reranking_enabled": reranking_enabled,
+        "reranker_provider": rerank_cfg.provider,
+        "rerank_initial_top_k": rerank_cfg.initial_top_k,
+        "rerank_top_n": rerank_cfg.top_n,
+        "rerank_min_score": rerank_cfg.min_score,
     }
 
 
@@ -123,20 +139,42 @@ def retrieve_project_chunks(project: Project, query: str, top_k: int = 5) -> Lis
 
     api_key = os.getenv("GOOGLE_API_KEY", "").strip() or os.getenv("GEMINI_API_KEY", "").strip()
     embed_model = GeminiEmbedding(model_name="models/gemini-embedding-001", api_key=api_key)
-    vector_store = get_vector_store(project.project_id)
+    hybrid_cfg = HybridSearchConfig.from_project(project)
+    rerank_cfg = RerankConfig.from_project(project)
+    fetch_top_k = max(rerank_cfg.initial_top_k, top_k) if rerank_cfg.enabled else top_k
+    vector_store = get_vector_store(
+        project.project_id,
+        hybrid_search=hybrid_cfg.enabled,
+        text_search_config=hybrid_cfg.text_search_config,
+    )
     index = VectorStoreIndex.from_vector_store(vector_store=vector_store, embed_model=embed_model)
 
+    def _retrieve(active_filters: Any = None) -> tuple[List[Any], Dict[str, Any]]:
+        return hybrid_search.retrieve_postgres_nodes(
+            index,
+            query,
+            top_k=fetch_top_k,
+            filters=active_filters,
+            config=hybrid_cfg,
+        )
+
     nodes = []
+    meta = {"dense_hits": 0}
     if is_decisions_enabled_for_project(project):
         from src.apps.decisions.services import build_pre_retrieval_metadata_filters
 
         filter_res = build_pre_retrieval_metadata_filters(query, project=project)
         metadata_filters = filter_res.get("metadata_filters")
         if metadata_filters is not None:
-            nodes = index.as_retriever(similarity_top_k=top_k, filters=metadata_filters).retrieve(query) or []
+            nodes, meta = _retrieve(metadata_filters)
 
-    if not nodes:
-        nodes = index.as_retriever(similarity_top_k=top_k).retrieve(query) or []
+    if not nodes or (hybrid_cfg.enabled and hybrid_cfg.alpha > 0.0 and meta.get("dense_hits", 0) == 0):
+        nodes, _ = _retrieve(None)
+
+    if rerank_cfg.enabled and nodes:
+        postprocessor = ProjectRerankPostprocessor(project, config=rerank_cfg)
+        nodes = postprocessor.postprocess_nodes(nodes, query_str=query)
+        nodes = nodes[: min(rerank_cfg.top_n, top_k)]
 
     chunks: List[Dict[str, Any]] = []
     for n in nodes:

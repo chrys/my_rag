@@ -77,6 +77,8 @@ def _build_completion_kwargs(
     disable_thinking: bool,
     extra_headers: Optional[Dict[str, Any]] = None,
     stream: bool = False,
+    timeout: float = 60,
+    response_format: Optional[Dict[str, Any]] = None,
 ) -> tuple[str, Dict[str, Any]]:
     """Build shared LiteLLM completion keyword arguments."""
     canonical_model = normalize_model_id(model_id)
@@ -89,12 +91,14 @@ def _build_completion_kwargs(
         "model": canonical_model,
         "messages": messages,
         "max_tokens": max_tokens,
-        "timeout": 60,
+        "timeout": timeout,
     }
     if not is_gemini_3_or_newer(canonical_model):
         kwargs["temperature"] = temperature
     if stream:
         kwargs["stream"] = True
+    if response_format is not None:
+        kwargs["response_format"] = response_format
     if disable_thinking and any(k in canonical_model.lower() for k in ["gemma", "deepseek", "mlx"]):
         kwargs["extra_body"] = {"thinking": False}
     if extra_headers:
@@ -110,6 +114,8 @@ def generate_llm_response(
     max_tokens: int = 1024,
     disable_thinking: bool = False,
     extra_headers: Optional[Dict[str, Any]] = None,
+    timeout: float = 60,
+    response_format: Optional[Dict[str, Any]] = None,
 ) -> str:
     """
     Generate synchronous response text using LiteLLM.
@@ -123,6 +129,8 @@ def generate_llm_response(
         disable_thinking=disable_thinking,
         extra_headers=extra_headers,
         stream=False,
+        timeout=timeout,
+        response_format=response_format,
     )
 
     try:

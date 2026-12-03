@@ -271,6 +271,15 @@
     background: linear-gradient(90deg, #6366f1, #818cf8);
 }
 
+.type-reranking {
+    background: rgba(6, 182, 212, 0.15);
+    color: #06b6d4;
+    border: 1px solid rgba(6, 182, 212, 0.3);
+}
+.bar-reranking {
+    background: linear-gradient(90deg, #06b6d4, #22d3ee);
+}
+
 .bar-error {
     background: linear-gradient(90deg, #ef4444, #f87171) !important;
     box-shadow: 0 0 6px rgba(239, 68, 68, 0.5);

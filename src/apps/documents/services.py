@@ -340,19 +340,18 @@ class LlamaIndexIngestionPipeline:
                 doc.metadata['folder'] = folder_name
                 doc.metadata['project_id'] = self.project_id
         
-        config = getattr(settings, "REMOTE_POSTGRES_CONFIG", {})
-        
-        table_name = get_safe_table_name(self.project_id)
-        
-        # Configure Vector Store
-        vector_store = PGVectorStore.from_params(
-            database=config.get("NAME", "postgres"),
-            host=config.get("HOST", "localhost"),
-            port=config.get("PORT", "5432"),
-            user=config.get("USER", "postgres"),
-            password=config.get("PASSWORD", ""),
-            table_name=table_name,
-            embed_dim=3072 # Standard for gemini-embedding-001
+        project = None
+        try:
+            from src.apps.projects.models import Project
+
+            project = Project.objects.filter(project_id=self.project_id).first()
+        except Exception:
+            project = None
+
+        vector_store = get_vector_store(
+            self.project_id,
+            hybrid_search=getattr(project, "enable_hybrid_search", None),
+            text_search_config=getattr(project, "hybrid_text_search_config", None),
         )
         
         storage_context = StorageContext.from_defaults(vector_store=vector_store)
@@ -362,10 +361,11 @@ class LlamaIndexIngestionPipeline:
         transformations = [node_parser]
 
         try:
-            from src.apps.projects.models import Project
             from src.apps.decisions.services import analyze_and_filter_document_chunks, is_postgres_project
 
-            project = Project.objects.filter(project_id=self.project_id).first()
+            if project is None:
+                from src.apps.projects.models import Project
+                project = Project.objects.filter(project_id=self.project_id).first()
             has_real_text_docs = bool(documents) and any(
                 isinstance(getattr(d, "text", None), str) for d in documents
             )
@@ -411,18 +411,51 @@ class LlamaIndexIngestionPipeline:
         )
         return index
 
-def get_vector_store(project_id):
+def get_vector_store(project_id, hybrid_search=None, text_search_config=None):
+    """Create a LlamaIndex PGVectorStore configured with the project's Hybrid Search settings."""
+    from src.apps.documents.hybrid_search import VALID_FTS_CONFIGS
+
+    project = None
+    if hybrid_search is None or text_search_config is None:
+        try:
+            from src.apps.projects.models import Project
+
+            project = (
+                Project.objects.filter(project_id=project_id)
+                .only("enable_hybrid_search", "hybrid_text_search_config")
+                .first()
+            )
+        except Exception:
+            project = None
+
+    effective_hybrid = (
+        bool(getattr(project, "enable_hybrid_search", False))
+        if hybrid_search is None
+        else bool(hybrid_search)
+    )
+    effective_config = (
+        (getattr(project, "hybrid_text_search_config", "english") or "english")
+        if text_search_config is None
+        else text_search_config
+    )
+    if effective_config not in VALID_FTS_CONFIGS:
+        raise ValueError(f"Unsupported FTS config: {effective_config!r}")
+
     config = getattr(settings, "REMOTE_POSTGRES_CONFIG", {})
     table_name = get_safe_table_name(project_id)
-    return PGVectorStore.from_params(
-        database=config.get("NAME", "postgres"),
-        host=config.get("HOST", "localhost"),
-        port=config.get("PORT", "5432"),
-        user=config.get("USER", "postgres"),
-        password=config.get("PASSWORD", ""),
-        table_name=table_name,
-        embed_dim=3072
-    )
+    params = {
+        "database": config.get("NAME", "postgres"),
+        "host": config.get("HOST", "localhost"),
+        "port": config.get("PORT", "5432"),
+        "user": config.get("USER", "postgres"),
+        "password": config.get("PASSWORD", ""),
+        "table_name": table_name,
+        "embed_dim": 3072,
+        "hybrid_search": effective_hybrid,
+    }
+    if effective_hybrid:
+        params["text_search_config"] = effective_config
+    return PGVectorStore.from_params(**params)
 
 
 def check_structural_quality(filepath: str) -> None:

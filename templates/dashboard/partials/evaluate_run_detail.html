@@ -6,6 +6,8 @@
                 Model: <code>{{ run.config_snapshot.llm_model|default:"—" }}</code> |
                 Mode: <code>{{ run.config_snapshot.response_mode|default:"—" }}</code> |
                 Decisions: <code>{{ run.config_snapshot.decisions_enabled|yesno:"ON,OFF" }}</code> |
+                Hybrid: <code>{% if run.config_snapshot.hybrid_search_enabled %}ON (α={% if run.config_snapshot.hybrid_search_alpha == 0 or run.config_snapshot.hybrid_search_alpha %}{{ run.config_snapshot.hybrid_search_alpha }}{% else %}0.5{% endif %}, k={{ run.config_snapshot.hybrid_sparse_top_k|default:"10" }}, cfg={{ run.config_snapshot.hybrid_text_search_config|default:"english" }}){% else %}OFF{% endif %}</code> |
+                Rerank: <code>{% if run.config_snapshot.reranking_enabled %}ON (provider={{ run.config_snapshot.reranker_provider|default:"decisions" }}, k={{ run.config_snapshot.rerank_initial_top_k|default:15 }}, n={{ run.config_snapshot.rerank_top_n|default:5 }}, min={% if run.config_snapshot.rerank_min_score == 0 or run.config_snapshot.rerank_min_score %}{{ run.config_snapshot.rerank_min_score }}{% else %}1.5{% endif %}){% else %}OFF{% endif %}</code> |
                 Top-K: <code>{{ run.config_snapshot.top_k|default:5 }}</code>
             </small>
         </div>

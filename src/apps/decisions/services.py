@@ -465,6 +465,7 @@ def _make_decision_span(
     started_at: float,
     status: str,
     details: Optional[Dict[str, Any]] = None,
+    span_type: str = "DECISIONS_GATE",
 ) -> Dict[str, Any]:
     """Create a telemetry waterfall-compatible span record for a Decisions API gate."""
     ended_at = time.time()
@@ -472,7 +473,7 @@ def _make_decision_span(
     span: Dict[str, Any] = {
         "span_id": f"dec_{uuid.uuid4().hex[:12]}",
         "parent_id": None,
-        "span_type": "DECISIONS_GATE",
+        "span_type": span_type,
         "name": name,
         "start_time": started_at,
         "end_time": ended_at,
@@ -919,6 +920,7 @@ def run_corrective_rag_loop(
     retrieve_fn: Any,
     rewrite_query_fn: Optional[Any] = None,
     web_search_fn: Optional[Any] = None,
+    post_merge_fn: Optional[Any] = None,
     model_id: str = "gemini/gemini-2.5-flash-lite",
     disable_thinking: bool = False,
     config: Optional[ProjectDecisionConfig] = None,
@@ -967,6 +969,8 @@ def run_corrective_rag_loop(
         if callable(retrieve_fn):
             extra_chunks = retrieve_fn(rewritten_query) or []
             current_chunks = _merge_unique_chunks(current_chunks, extra_chunks)
+            if callable(post_merge_fn):
+                current_chunks = post_merge_fn(current_chunks)
 
         final_eval = evaluate_crag_context_sufficiency(
             query=query,
@@ -1213,12 +1217,22 @@ def _extract_source_chunks_from_nodes(source_nodes: Sequence[Any]) -> List[Dict[
                 raw_text = getattr(node_obj, "text", "")
             text_val = raw_text if isinstance(raw_text, str) else ""
 
-        chunks.append({
+        raw_score = getattr(snode, "score", None)
+        chunk_dict: Dict[str, Any] = {
             "source": str(source_name),
             "document": str(source_name),
             "text": text_val,
             "metadata": meta,
-        })
+        }
+        node_id = getattr(node_obj, "node_id", None)
+        if node_id:
+            chunk_dict["node_id"] = str(node_id)
+        if raw_score is not None:
+            try:
+                chunk_dict["score"] = float(raw_score)
+            except (TypeError, ValueError):
+                pass
+        chunks.append(chunk_dict)
     return chunks
 
 
@@ -1227,6 +1241,69 @@ def _build_query_engine(index: Any, llm: Any, mode: str, metadata_filters: Optio
     if metadata_filters is not None:
         return index.as_query_engine(llm=llm, response_mode=mode, similarity_top_k=5, filters=metadata_filters)
     return index.as_query_engine(llm=llm, response_mode=mode, similarity_top_k=5)
+
+
+def _translate_rag_error(q_err: Exception, canonical_model: str) -> None:
+    """Translate known PostgreSQL or Ollama connection errors into user-facing RuntimeError."""
+    err_str = str(q_err).lower()
+    if "5432" in err_str or "psycopg" in err_str:
+        raise RuntimeError(
+            "PostgreSQL database connection failure: PostgreSQL server is not running or accessible on port 5432. "
+            "Please ensure PostgreSQL is running (e.g. `brew services start postgresql@14`)."
+        ) from q_err
+    if "ollama" in err_str or "11434" in err_str or ("ollama" in canonical_model.lower() and "connection refused" in err_str):
+        raise RuntimeError(
+            f"Local LLM service failure ({canonical_model}): Local Ollama server is not running or accessible. "
+            "Please start Ollama on your machine (http://localhost:11434)."
+        ) from q_err
+
+
+def _record_hybrid_span(decision_spans: List[Dict[str, Any]], meta: Dict[str, Any]) -> None:
+    """Append a telemetry span for a Hybrid Search retrieval pass."""
+    span_started = time.time() - (float(meta.get("latency_ms", 0.0)) / 1000.0)
+    span_status = "FALLBACK" if meta.get("fallback_to_dense") else "PASSED"
+    decision_spans.append(
+        _make_decision_span("retrieval.hybrid_search", span_started, span_status, details=meta)
+    )
+
+
+def _record_rerank_span(decision_spans: List[Dict[str, Any]], meta: Dict[str, Any]) -> None:
+    """Append a telemetry span for a Post-Retrieval Reranking pass."""
+    span_started = time.time() - (float(meta.get("latency_ms", 0.0)) / 1000.0)
+    span_status = str(meta.get("status") or "APPLIED")
+    decision_spans.append(
+        _make_decision_span(
+            "retrieval.rerank",
+            span_started,
+            span_status,
+            details=meta,
+            span_type="RERANKING",
+        )
+    )
+
+
+def _chunks_to_nodes(chunks: Sequence[Dict[str, Any]]) -> List[Any]:
+    """Convert normalized chunk dicts back into LlamaIndex NodeWithScore objects."""
+    from llama_index.core.schema import NodeWithScore, TextNode
+
+    nodes: List[NodeWithScore] = []
+    for idx, chunk in enumerate(chunks):
+        meta = dict(chunk.get("metadata") or {})
+        if chunk.get("source") and "source" not in meta:
+            meta["source"] = str(chunk["source"])
+        nid = str(chunk.get("node_id") or f"chunk_{idx}")
+        score = chunk.get("score")
+        try:
+            score_val = float(score) if score is not None else 0.0
+        except (TypeError, ValueError):
+            score_val = 0.0
+        nodes.append(
+            NodeWithScore(
+                node=TextNode(id_=nid, text=str(chunk.get("text") or ""), metadata=meta),
+                score=score_val,
+            )
+        )
+    return nodes
 
 
 def execute_postgres_rag_with_decisions(
@@ -1246,11 +1323,15 @@ def execute_postgres_rag_with_decisions(
     """
     import os
     from llama_index.core import Settings, VectorStoreIndex
+    from llama_index.core.base.response.schema import Response
     from llama_index.core.embeddings import BaseEmbedding
     from llama_index.core.llms import LLM
+    from llama_index.core.response_synthesizers import get_response_synthesizer
     from llama_index.embeddings.google import GeminiEmbedding
     from src.apps.chat.llm_router import generate_llm_response, normalize_model_id
     from src.apps.chat.services import generate_adaptive_hyde_passage
+    from src.apps.decisions.reranker import ProjectRerankPostprocessor, RerankConfig
+    from src.apps.documents.hybrid_search import HybridSearchConfig, retrieve_postgres_nodes
     from src.apps.documents.services import get_vector_store
     from src.apps.evaluate.feedback_triage_services import (
         VERIFIED_CORRECTIONS_FILENAME,
@@ -1273,8 +1354,18 @@ def execute_postgres_rag_with_decisions(
 
     resolved_config = _resolve_config(project=project)
     decisions_client = client or get_decisions_client()
+    hybrid_config = HybridSearchConfig.from_project(project)
+    rerank_config = RerankConfig.from_project(project)
 
-    vector_store = get_vector_store(store_id)
+    vector_store = (
+        get_vector_store(
+            store_id,
+            hybrid_search=True,
+            text_search_config=hybrid_config.text_search_config,
+        )
+        if hybrid_config.enabled
+        else get_vector_store(store_id)
+    )
     embed_model = GeminiEmbedding(
         model_name="models/gemini-embedding-001",
         api_key=os.getenv("GOOGLE_API_KEY"),
@@ -1310,75 +1401,224 @@ def execute_postgres_rag_with_decisions(
     metadata_filters = gate_result.get("metadata_filters") if gate_result else None
 
     use_hyde = bool(project and getattr(project, "use_hyde", False))
+    hyde_passage = ""
     if use_hyde:
-        hyde_passage = generate_adaptive_hyde_passage(
-            query,
-            model_id=target_llm,
-            disable_thinking=disable_thinking,
-        )
-        engine_query_text = (
-            f"System Context: {effective_system_prompt}\n\n"
-            f"Query: {effective_query}\n\n"
-            f"Reference Context: {hyde_passage}"
-        )
-    else:
-        engine_query_text = f"System Context: {effective_system_prompt}\n\nQuery: {effective_query}"
-
-    def _run_engine(active_filters: Optional[MetadataFilters]) -> tuple[Any, str]:
-        engine = _build_query_engine(index, llm, mode, active_filters)
-        try:
-            resp_obj = engine.query(engine_query_text)
-            return resp_obj, str(resp_obj)
-        except Exception as q_err:
-            err_str = str(q_err).lower()
-            if "5432" in err_str or "psycopg" in err_str:
-                raise RuntimeError(
-                    "PostgreSQL database connection failure: PostgreSQL server is not running or accessible on port 5432. "
-                    "Please ensure PostgreSQL is running (e.g. `brew services start postgresql@14`)."
-                ) from q_err
-            if "ollama" in err_str or "11434" in err_str or ("ollama" in canonical_model.lower() and "connection refused" in err_str):
-                raise RuntimeError(
-                    f"Local LLM service failure ({canonical_model}): Local Ollama server is not running or accessible. "
-                    "Please start Ollama on your machine (http://localhost:11434)."
-                ) from q_err
-            return None, "Empty Response"
-
-    response, bot_response = _run_engine(metadata_filters)
-
-    # 2.3 Unfiltered fallback if filtered search returns empty or 0 nodes
-    has_nodes = bool(response and getattr(response, "source_nodes", None))
-    is_empty = not bot_response or bot_response.strip().lower() == "empty response"
-    if metadata_filters is not None and (is_empty or not has_nodes):
-        response, bot_response = _run_engine(None)
-
-    source_nodes = list(getattr(response, "source_nodes", []) or []) if response else []
-    retrieved_chunks = _extract_source_chunks_from_nodes(source_nodes)
-
-    if correction_chunks:
-        retrieved_chunks = correction_chunks + [
-            chunk
-            for chunk in retrieved_chunks
-            if chunk.get("source") != VERIFIED_CORRECTIONS_FILENAME
-        ]
-        augmented_context = _format_chunks_text(retrieved_chunks)
-        if augmented_context:
-            corr_prompt = (
-                f"Retrieved Context:\n{augmented_context}\n\n"
-                f"User Question: {effective_query}"
-            )
-            bot_response = generate_llm_response(
-                prompt=corr_prompt,
+        hyde_passage = (
+            generate_adaptive_hyde_passage(
+                query,
                 model_id=target_llm,
-                system_prompt=effective_system_prompt,
                 disable_thinking=disable_thinking,
             )
+            or ""
+        )
 
-    # 2.5 Corrective RAG (CRAG) Sufficiency Gate
-    if resolved_config.is_enabled and resolved_config.enable_crag_gate and _format_chunks_text(retrieved_chunks):
+    base_query = f"System Context: {effective_system_prompt}\n\nQuery: {effective_query}"
+
+    def _retrieve_with_config(
+        q_text: str,
+        dense_q_text: str,
+        active_filters: Optional[MetadataFilters],
+        top_k: int = 5,
+    ) -> tuple[List[Any], Dict[str, Any]]:
+        ret_nodes, ret_meta = retrieve_postgres_nodes(
+            index,
+            q_text,
+            dense_query=dense_q_text,
+            top_k=top_k,
+            filters=active_filters,
+            config=hybrid_config,
+        )
+        if hybrid_config.enabled:
+            _record_hybrid_span(decision_spans, ret_meta)
+        return ret_nodes, ret_meta
+
+    def _pin_corrections(chunks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        if not correction_chunks:
+            return chunks
+        return correction_chunks + [
+            chunk
+            for chunk in chunks
+            if chunk.get("source") != VERIFIED_CORRECTIONS_FILENAME
+        ]
+
+    crag_already_executed = False
+    if rerank_config.enabled:
+        dense_query_text = (
+            f"Query: {effective_query}\n\nReference Context: {hyde_passage}"
+            if (use_hyde and hyde_passage)
+            else effective_query
+        )
+        try:
+            nodes, ret_meta = _retrieve_with_config(
+                query,
+                dense_query_text,
+                metadata_filters,
+                top_k=rerank_config.initial_top_k,
+            )
+            if metadata_filters is not None and (
+                not nodes or (hybrid_config.alpha > 0.0 and ret_meta.get("dense_hits", 0) == 0)
+            ):
+                nodes, ret_meta = _retrieve_with_config(
+                    query,
+                    dense_query_text,
+                    None,
+                    top_k=rerank_config.initial_top_k,
+                )
+        except Exception as q_err:
+            _translate_rag_error(q_err, canonical_model)
+            nodes = []
+
+        postprocessor = ProjectRerankPostprocessor(
+            project,
+            config=rerank_config,
+            model_id=target_llm,
+            client=client,
+        )
+        final_nodes = postprocessor.postprocess_nodes(nodes, query_str=query)
+        _record_rerank_span(decision_spans, postprocessor.last_metadata)
+        retrieved_chunks = _extract_source_chunks_from_nodes(final_nodes)
+
+        # Pre-synthesis 2.5 Corrective RAG (CRAG) Gate with merged-pool reranking
+        if resolved_config.is_enabled and resolved_config.enable_crag_gate and _format_chunks_text(retrieved_chunks):
+            crag_already_executed = True
+
+            def _broadened_retrieve_rerank(rewritten_q: str) -> List[Dict[str, Any]]:
+                try:
+                    extra_nodes, _ = _retrieve_with_config(
+                        rewritten_q,
+                        rewritten_q,
+                        None,
+                        top_k=rerank_config.initial_top_k,
+                    )
+                    return _extract_source_chunks_from_nodes(extra_nodes)
+                except Exception as ret_exc:
+                    logger.warning("CRAG broadened retrieval failed: %s", ret_exc)
+                    return []
+
+            def _post_merge_rerank(merged_chunks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+                nonlocal final_nodes
+                merged_nodes = _chunks_to_nodes(merged_chunks)
+                reranked_pool = postprocessor.postprocess_nodes(merged_nodes, query_str=query)
+                _record_rerank_span(decision_spans, postprocessor.last_metadata)
+                final_nodes = reranked_pool
+                return _extract_source_chunks_from_nodes(final_nodes)
+
+            crag_res = run_corrective_rag_loop(
+                query=query,
+                chunks=retrieved_chunks,
+                retrieve_fn=_broadened_retrieve_rerank,
+                post_merge_fn=_post_merge_rerank,
+                model_id=target_llm,
+                disable_thinking=disable_thinking,
+                config=resolved_config,
+                client=decisions_client,
+            )
+            decision_spans.append(crag_res["span"])
+            if crag_res["rewritten"] and crag_res["chunks"]:
+                retrieved_chunks = crag_res["chunks"]
+                if crag_res.get("web_fallback_used"):
+                    final_nodes = _chunks_to_nodes(retrieved_chunks)
+
+        if correction_chunks:
+            retrieved_chunks = _pin_corrections(retrieved_chunks)
+            augmented_context = _format_chunks_text(retrieved_chunks)
+            if augmented_context:
+                corr_prompt = (
+                    f"Retrieved Context:\n{augmented_context}\n\n"
+                    f"User Question: {effective_query}"
+                )
+                bot_response = generate_llm_response(
+                    prompt=corr_prompt,
+                    model_id=target_llm,
+                    system_prompt=effective_system_prompt,
+                    disable_thinking=disable_thinking,
+                )
+            else:
+                bot_response = "Empty Response"
+            response = Response(response=bot_response, source_nodes=final_nodes)
+        else:
+            try:
+                synthesizer = get_response_synthesizer(llm=llm, response_mode=mode)
+                response = synthesizer.synthesize(base_query, nodes=final_nodes)
+                bot_response = str(response) if response is not None else "Empty Response"
+            except Exception as q_err:
+                _translate_rag_error(q_err, canonical_model)
+                response, bot_response = None, "Empty Response"
+    elif hybrid_config.enabled:
+        dense_query_text = (
+            f"Query: {effective_query}\n\nReference Context: {hyde_passage}"
+            if (use_hyde and hyde_passage)
+            else effective_query
+        )
+        try:
+            nodes, ret_meta = _retrieve_with_config(query, dense_query_text, metadata_filters, top_k=5)
+            if metadata_filters is not None and (
+                not nodes or (hybrid_config.alpha > 0.0 and ret_meta.get("dense_hits", 0) == 0)
+            ):
+                nodes, ret_meta = _retrieve_with_config(query, dense_query_text, None, top_k=5)
+            synthesizer = get_response_synthesizer(llm=llm, response_mode=mode)
+            response = synthesizer.synthesize(base_query, nodes=nodes)
+            bot_response = str(response) if response is not None else "Empty Response"
+        except Exception as q_err:
+            _translate_rag_error(q_err, canonical_model)
+            response, bot_response = None, "Empty Response"
+    else:
+        engine_query_text = (
+            f"{base_query}\n\nReference Context: {hyde_passage}"
+            if use_hyde
+            else base_query
+        )
+
+        def _run_engine(active_filters: Optional[MetadataFilters]) -> tuple[Any, str]:
+            engine = _build_query_engine(index, llm, mode, active_filters)
+            try:
+                resp_obj = engine.query(engine_query_text)
+                return resp_obj, str(resp_obj)
+            except Exception as q_err:
+                _translate_rag_error(q_err, canonical_model)
+                return None, "Empty Response"
+
+        response, bot_response = _run_engine(metadata_filters)
+
+        # 2.3 Unfiltered fallback if filtered search returns empty or 0 nodes
+        has_nodes = bool(response and getattr(response, "source_nodes", None))
+        is_empty = not bot_response or bot_response.strip().lower() == "empty response"
+        if metadata_filters is not None and (is_empty or not has_nodes):
+            response, bot_response = _run_engine(None)
+
+    if not rerank_config.enabled:
+        source_nodes = list(getattr(response, "source_nodes", []) or []) if response else []
+        retrieved_chunks = _extract_source_chunks_from_nodes(source_nodes)
+
+        if correction_chunks:
+            retrieved_chunks = _pin_corrections(retrieved_chunks)
+            augmented_context = _format_chunks_text(retrieved_chunks)
+            if augmented_context:
+                corr_prompt = (
+                    f"Retrieved Context:\n{augmented_context}\n\n"
+                    f"User Question: {effective_query}"
+                )
+                bot_response = generate_llm_response(
+                    prompt=corr_prompt,
+                    model_id=target_llm,
+                    system_prompt=effective_system_prompt,
+                    disable_thinking=disable_thinking,
+                )
+
+    # 2.5 Corrective RAG (CRAG) Sufficiency Gate (legacy post-synthesis path when reranking=OFF)
+    if (
+        not crag_already_executed
+        and resolved_config.is_enabled
+        and resolved_config.enable_crag_gate
+        and _format_chunks_text(retrieved_chunks)
+    ):
         def _broadened_retrieve(rewritten_q: str) -> List[Dict[str, Any]]:
             try:
-                retriever = index.as_retriever(similarity_top_k=5)
-                extra_nodes = retriever.retrieve(rewritten_q) or []
+                if hybrid_config.enabled:
+                    extra_nodes, _ = _retrieve_with_config(rewritten_q, rewritten_q, None, top_k=5)
+                else:
+                    retriever = index.as_retriever(similarity_top_k=5)
+                    extra_nodes = retriever.retrieve(rewritten_q) or []
                 return _extract_source_chunks_from_nodes(extra_nodes)
             except Exception as ret_exc:
                 logger.warning("CRAG broadened retrieval failed: %s", ret_exc)
@@ -1395,13 +1635,7 @@ def execute_postgres_rag_with_decisions(
         )
         decision_spans.append(crag_res["span"])
         if crag_res["rewritten"] and crag_res["chunks"]:
-            retrieved_chunks = crag_res["chunks"]
-            if correction_chunks:
-                retrieved_chunks = correction_chunks + [
-                    chunk
-                    for chunk in retrieved_chunks
-                    if chunk.get("source") != VERIFIED_CORRECTIONS_FILENAME
-                ]
+            retrieved_chunks = _pin_corrections(crag_res["chunks"])
             augmented_context = _format_chunks_text(retrieved_chunks)
             if augmented_context:
                 synth_prompt = (

@@ -8,7 +8,8 @@ from rest_framework.test import APIRequestFactory
 from rest_framework.views import APIView
 from rest_framework.permissions import SAFE_METHODS
 
-from src.apps.api.permissions import IsAdminUserOnly, IsAdminOrProjectReadOnly
+from src.apps.api.permissions import IsAdminOrProjectOwner, IsAdminOrProjectReadOnly, IsAdminUserOnly
+from src.apps.projects.models import Project
 
 
 @pytest.fixture
@@ -96,3 +97,36 @@ class TestIsAdminOrProjectReadOnly:
             request.user = superuser
             permission = IsAdminOrProjectReadOnly()
             assert permission.has_permission(request, APIView()) is True
+
+
+@pytest.mark.django_db
+class TestIsAdminOrProjectOwner:
+    def test_unauthenticated_rejected(self, factory):
+        request = factory.get("/api/eval-triage/")
+        request.user = AnonymousUser()
+        permission = IsAdminOrProjectOwner()
+        assert permission.has_permission(request, APIView()) is False
+
+    def test_owner_allowed_on_owned_object_and_denied_on_other_or_unassigned(self, factory, regular_user):
+        other_user = User.objects.create_user(username="other_owner", password="password123")
+        owned_proj = Project.objects.create(project_id="pg_owned_perm", display_name="Owned", storage_type="postgres", user=regular_user)
+        other_proj = Project.objects.create(project_id="pg_other_perm", display_name="Other", storage_type="postgres", user=other_user)
+        unassigned_proj = Project.objects.create(project_id="pg_unassigned_perm", display_name="Unassigned", storage_type="postgres", user=None)
+
+        permission = IsAdminOrProjectOwner()
+        request = factory.post("/api/eval-triage/1/approve/")
+        request.user = regular_user
+
+        assert permission.has_permission(request, APIView()) is True
+        assert permission.has_object_permission(request, APIView(), owned_proj) is True
+        assert permission.has_object_permission(request, APIView(), other_proj) is False
+        assert permission.has_object_permission(request, APIView(), unassigned_proj) is False
+
+    def test_staff_and_superuser_allowed_on_any_object(self, factory, regular_user, staff_user, superuser):
+        other_proj = Project.objects.create(project_id="pg_admin_perm", display_name="Owned", storage_type="postgres", user=regular_user)
+        permission = IsAdminOrProjectOwner()
+        for admin_user in (staff_user, superuser):
+            request = factory.post("/api/eval-triage/1/approve/")
+            request.user = admin_user
+            assert permission.has_permission(request, APIView()) is True
+            assert permission.has_object_permission(request, APIView(), other_proj) is True

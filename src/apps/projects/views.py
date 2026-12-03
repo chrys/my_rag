@@ -2,6 +2,8 @@
 Project views for managing file search stores and projects
 """
 
+import math
+
 from django.shortcuts import render, redirect
 from django.http import HttpResponse
 from django.views.decorators.http import require_http_methods
@@ -79,6 +81,39 @@ def list_projects(request):
     return render(request, 'partials/project_list.html', {'stores': stores})
 
 
+def _create_postgres_project_from_post(request, display_name: str, user) -> Project:
+    """Create a storage_type='postgres' Project from create_project POST parameters."""
+    from datetime import datetime
+    import time
+    from src.apps.projects.hybrid_services import sync_project_hybrid_schema
+
+    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+    microseconds = int(time.time() * 1000000) % 1000000
+    safe_name = display_name.lower().replace(' ', '_')[:30]
+    project_id = f"postgres_{timestamp}_{microseconds}_{safe_name}"
+    llm_model = request.POST.get('llm_model', '').strip() or 'gemini/gemini-3.5-flash-lite'
+    response_mode = request.POST.get('response_mode', 'compact').strip() or 'compact'
+    if response_mode not in ('compact', 'refine', 'tree_summarize'):
+        response_mode = 'compact'
+    use_hyde = request.POST.get('use_hyde') in ('on', 'true', True)
+    enable_hybrid_search = request.POST.get('enable_hybrid_search') in ('on', 'true', True)
+    enable_reranking = request.POST.get('enable_reranking') in ('on', 'true', True)
+    project = Project.objects.create(
+        project_id=project_id,
+        display_name=display_name,
+        storage_type='postgres',
+        llm_model=llm_model,
+        response_mode=response_mode,
+        use_hyde=use_hyde,
+        enable_hybrid_search=enable_hybrid_search,
+        enable_reranking=enable_reranking,
+        user=user,
+    )
+    if project.enable_hybrid_search:
+        sync_project_hybrid_schema(project)
+    return project
+
+
 @require_http_methods(["POST"])
 @csrf_exempt
 def create_project(request):
@@ -142,26 +177,7 @@ def create_project(request):
                 )
                 return HttpResponse(error_html)
 
-            from datetime import datetime
-            import time
-            timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-            microseconds = int(time.time() * 1000000) % 1000000
-            safe_name = display_name.lower().replace(' ', '_')[:30]
-            project_id = f"postgres_{timestamp}_{microseconds}_{safe_name}"
-            llm_model = request.POST.get('llm_model', '').strip() or 'gemini/gemini-3.5-flash-lite'
-            response_mode = request.POST.get('response_mode', 'compact').strip() or 'compact'
-            if response_mode not in ('compact', 'refine', 'tree_summarize'):
-                response_mode = 'compact'
-            use_hyde = request.POST.get('use_hyde') in ('on', 'true', True)
-            project = Project.objects.create(
-                project_id=project_id,
-                display_name=display_name,
-                storage_type='postgres',
-                llm_model=llm_model,
-                response_mode=response_mode,
-                use_hyde=use_hyde,
-                user=user
-            )
+            project = _create_postgres_project_from_post(request, display_name, user)
         elif storage_type == 'website':
             success, error_message = test_postgres_connection()
             if not success:
@@ -203,28 +219,7 @@ def create_project(request):
             subpath_raw = request.POST.get('web_subpath_only')
             web_subpath_only = subpath_raw in ('on', 'true', True)
 
-            from datetime import datetime
-            import time
-            timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-            microseconds = int(time.time() * 1000000) % 1000000
-            safe_name = display_name.lower().replace(' ', '_')[:30]
-            project_id = f"postgres_{timestamp}_{microseconds}_{safe_name}"
-
-            llm_model = request.POST.get('llm_model', '').strip() or 'gemini/gemini-3.5-flash-lite'
-            response_mode = request.POST.get('response_mode', 'compact').strip() or 'compact'
-            if response_mode not in ('compact', 'refine', 'tree_summarize'):
-                response_mode = 'compact'
-            use_hyde = request.POST.get('use_hyde') in ('on', 'true', True)
-
-            project = Project.objects.create(
-                project_id=project_id,
-                display_name=display_name,
-                storage_type='postgres',
-                llm_model=llm_model,
-                response_mode=response_mode,
-                use_hyde=use_hyde,
-                user=user,
-            )
+            project = _create_postgres_project_from_post(request, display_name, user)
 
             from src.apps.documents.models import WebSource
             web_source = WebSource.objects.create(
@@ -828,6 +823,118 @@ def _update_decision_config_from_post(project: Project, post_data, user=None) ->
     cfg.save()
 
 
+def _parse_bounded_value(raw_value, caster, min_value, max_value=None):
+    """Parse and bounds-check a numeric POST value, returning (value, error_kind)."""
+    if raw_value in (None, ""):
+        return None, None
+    try:
+        parsed = caster(raw_value)
+    except (TypeError, ValueError):
+        return None, "type"
+    if not math.isfinite(parsed) or parsed < min_value or (max_value is not None and parsed > max_value):
+        return None, "range"
+    return parsed, None
+
+
+def _apply_hybrid_parameters_from_post(project: Project, post_data) -> list[str]:
+    """Apply Hybrid Search POST parameters to project and return non-fatal warning strings."""
+    if project.storage_type != "postgres":
+        project.enable_hybrid_search = False
+        return []
+
+    from src.apps.documents.hybrid_search import VALID_FTS_CONFIGS
+
+    warnings = []
+    project.enable_hybrid_search = bool(post_data.get("enable_hybrid_search"))
+
+    numeric_specs = (
+        (
+            "hybrid_search_alpha",
+            float,
+            0.0,
+            1.0,
+            "Hybrid search alpha must be a valid number between 0.0 and 1.0.",
+            "Hybrid search alpha must be between 0.0 and 1.0.",
+        ),
+        (
+            "hybrid_sparse_top_k",
+            int,
+            1,
+            50,
+            "Hybrid sparse top-K must be an integer between 1 and 50.",
+            "Hybrid sparse top-K must be between 1 and 50.",
+        ),
+    )
+    for field_name, caster, min_val, max_val, type_msg, range_msg in numeric_specs:
+        parsed, err = _parse_bounded_value(post_data.get(field_name), caster, min_val, max_val)
+        if err == "type":
+            warnings.append(type_msg)
+        elif err == "range":
+            warnings.append(range_msg)
+        elif parsed is not None:
+            setattr(project, field_name, parsed)
+
+    raw_fts_cfg = post_data.get("hybrid_text_search_config")
+    if raw_fts_cfg not in (None, ""):
+        if raw_fts_cfg in VALID_FTS_CONFIGS:
+            project.hybrid_text_search_config = raw_fts_cfg
+        else:
+            warnings.append("Invalid FTS language dictionary selection.")
+
+    return warnings
+
+
+def _apply_rerank_parameters_from_post(project: Project, post_data: Any) -> list[str]:
+    """Validate and apply Post-Retrieval Reranking POST inputs, returning any warnings."""
+    if project.storage_type != "postgres":
+        project.enable_reranking = False
+        return []
+
+    from src.apps.decisions.reranker import VALID_RERANKER_PROVIDERS
+
+    warnings: list[str] = []
+    project.enable_reranking = bool(post_data.get("enable_reranking"))
+
+    raw_provider = post_data.get("reranker_provider")
+    if raw_provider not in (None, ""):
+        if raw_provider in VALID_RERANKER_PROVIDERS:
+            project.reranker_provider = raw_provider
+        else:
+            warnings.append("Invalid reranker provider selection.")
+
+    parsed_init_k, init_k_err = _parse_bounded_value(post_data.get("rerank_initial_top_k"), int, 3, 50)
+    if init_k_err == "type":
+        warnings.append("Rerank initial top-K must be an integer between 3 and 50.")
+    elif init_k_err == "range":
+        warnings.append("Rerank initial top-K must be between 3 and 50.")
+
+    parsed_top_n, top_n_err = _parse_bounded_value(post_data.get("rerank_top_n"), int, 1, 20)
+    if top_n_err == "type":
+        warnings.append("Rerank top-N must be an integer between 1 and 20.")
+    elif top_n_err == "range":
+        warnings.append("Rerank top-N must be between 1 and 20.")
+
+    effective_init_k = parsed_init_k if (init_k_err is None and parsed_init_k is not None) else project.rerank_initial_top_k
+    effective_top_n = parsed_top_n if (top_n_err is None and parsed_top_n is not None) else project.rerank_top_n
+    if effective_top_n > effective_init_k:
+        warnings.append("Rerank top-N cannot exceed Rerank initial top-K.")
+    else:
+        if init_k_err is None and parsed_init_k is not None:
+            project.rerank_initial_top_k = parsed_init_k
+        if top_n_err is None and parsed_top_n is not None:
+            project.rerank_top_n = parsed_top_n
+
+    parsed_min_score, min_score_err = _parse_bounded_value(post_data.get("rerank_min_score"), float, 0.0, 4.0)
+    if min_score_err == "type":
+        warnings.append("Rerank min score must be a valid number between 0.0 and 4.0.")
+    elif min_score_err == "range":
+        warnings.append("Rerank min score must be between 0.0 and 4.0.")
+    elif parsed_min_score is not None:
+        project.rerank_min_score = parsed_min_score
+
+    return warnings
+
+
 @login_required
 @require_http_methods(["GET", "POST"])
 def project_parameters_view(request, store_id):
@@ -835,8 +942,13 @@ def project_parameters_view(request, store_id):
     project = _get_project_or_404(request, store_id)
     request.session["active_project_id"] = project.project_id
     success_message = None
+    hybrid_search_warning = None
 
     if request.method == "POST":
+        from src.apps.projects.hybrid_services import sync_project_hybrid_schema
+
+        previous_fts_config = project.hybrid_text_search_config
+
         display_name = request.POST.get("display_name", "").strip()
         if display_name:
             project.display_name = display_name
@@ -853,33 +965,37 @@ def project_parameters_view(request, store_id):
         project.disable_thinking = bool(request.POST.get("disable_thinking"))
         project.is_active = bool(request.POST.get("is_active"))
 
-        raw_threshold = request.POST.get("thumbs_down_spike_threshold")
-        if raw_threshold not in (None, ""):
-            try:
-                parsed_threshold = float(raw_threshold)
-                if 0.0 <= parsed_threshold <= 100.0:
-                    project.thumbs_down_spike_threshold = parsed_threshold
-            except (TypeError, ValueError):
-                pass
+        warning_parts = _apply_hybrid_parameters_from_post(project, request.POST)
+        warning_parts.extend(_apply_rerank_parameters_from_post(project, request.POST))
 
-        raw_min_votes = request.POST.get("thumbs_down_min_daily_votes")
-        if raw_min_votes not in (None, ""):
-            try:
-                parsed_min_votes = int(raw_min_votes)
-                if parsed_min_votes >= 1:
-                    project.thumbs_down_min_daily_votes = parsed_min_votes
-            except (TypeError, ValueError):
-                pass
+        parsed_threshold, threshold_err = _parse_bounded_value(
+            request.POST.get("thumbs_down_spike_threshold"), float, 0.0, 100.0
+        )
+        if threshold_err is None and parsed_threshold is not None:
+            project.thumbs_down_spike_threshold = parsed_threshold
+
+        parsed_min_votes, votes_err = _parse_bounded_value(
+            request.POST.get("thumbs_down_min_daily_votes"), int, 1
+        )
+        if votes_err is None and parsed_min_votes is not None:
+            project.thumbs_down_min_daily_votes = parsed_min_votes
 
         project.save()
         _update_decision_config_from_post(project, request.POST, user=request.user)
+        schema_msg, schema_warn = sync_project_hybrid_schema(project, previous_config=previous_fts_config)
+        if schema_warn:
+            warning_parts.append(schema_warn)
+        hybrid_search_warning = " ".join(warning_parts) if warning_parts else None
         success_message = "Project parameters saved successfully."
+        if schema_msg:
+            success_message = f"{success_message} {schema_msg}"
 
     context = _build_dashboard_context(
         request,
         project,
         "parameters",
         success_message=success_message,
+        hybrid_search_warning=hybrid_search_warning,
         **_build_decision_config_context(project),
     )
     if request.headers.get("HX-Request"):
