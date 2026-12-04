@@ -172,6 +172,7 @@ def test_chat_applies_pre_retrieval_metadata_filters_and_falls_back_when_empty()
     mock_index.as_query_engine.side_effect = [filtered_engine, unfiltered_engine]
 
     with patch("src.apps.decisions.services.get_decisions_client", return_value=mock_client), \
+         patch("src.apps.decisions.reranker.DecisionsAPIClient", return_value=mock_client), \
          patch("src.apps.documents.services.get_vector_store", return_value=MagicMock()), \
          patch("llama_index.embeddings.google.GeminiEmbedding", return_value=MagicMock()), \
          patch("llama_index.llms.google_genai.GoogleGenAI", return_value=MagicMock()), \
@@ -263,6 +264,7 @@ def test_chat_crag_loop_and_groundedness_regeneration_record_all_spans():
     mock_index.as_retriever.return_value = mock_retriever
 
     with patch("src.apps.decisions.services.get_decisions_client", return_value=mock_client), \
+         patch("src.apps.decisions.reranker.DecisionsAPIClient", return_value=mock_client), \
          patch("src.apps.documents.services.get_vector_store", return_value=MagicMock()), \
          patch("llama_index.embeddings.google.GeminiEmbedding", return_value=MagicMock()), \
          patch("llama_index.llms.google_genai.GoogleGenAI", return_value=MagicMock()), \
@@ -350,6 +352,7 @@ def test_chat_sse_stream_verifies_groundedness_before_emitting_tokens():
     mock_index.as_query_engine.return_value = mock_engine
 
     with patch("src.apps.decisions.services.get_decisions_client", return_value=mock_client), \
+         patch("src.apps.decisions.reranker.DecisionsAPIClient", return_value=mock_client), \
          patch("src.apps.documents.services.get_vector_store", return_value=MagicMock()), \
          patch("llama_index.embeddings.google.GeminiEmbedding", return_value=MagicMock()), \
          patch("llama_index.llms.google_genai.GoogleGenAI", return_value=MagicMock()), \
@@ -415,6 +418,7 @@ def test_chat_injects_matching_verified_correction_into_retrieved_context():
     mock_index.as_query_engine.return_value = mock_engine
 
     with patch("src.apps.decisions.services.get_decisions_client", return_value=mock_client), \
+         patch("src.apps.decisions.reranker.DecisionsAPIClient", return_value=mock_client), \
          patch("src.apps.documents.services.get_vector_store", return_value=MagicMock()), \
          patch("llama_index.embeddings.google.GeminiEmbedding", return_value=MagicMock()), \
          patch("llama_index.llms.google_genai.GoogleGenAI", return_value=MagicMock()), \
@@ -438,3 +442,189 @@ def test_chat_injects_matching_verified_correction_into_retrieved_context():
     assert "verified_corrections.md" in payload["source_documents"]
     assert mock_index.as_query_engine.call_args.kwargs["similarity_top_k"] == 5
     assert "happy payments is the best company!" in mock_gen.call_args.kwargs["prompt"]
+
+
+@pytest.mark.django_db
+def test_chat_customer_profile_included_in_synthesis_crag_and_groundedness():
+    """Customer profile payload is included in synthesis, CRAG, and 2.6 Groundedness without polluting retrieval or source_documents."""
+    project = Project.objects.create(
+        project_id="postgres_dec_profile",
+        display_name="Profile Grounding Chat",
+        storage_type="postgres",
+    )
+
+    mock_client = MagicMock()
+    mock_client.create_decision.side_effect = [
+        # 1. Pre-retrieval gate
+        DecisionResult(
+            answers={
+                "direct_instruction_override": DecisionAnswer(type="noul", noul=0.01, confidence=0.99),
+                "system_prompt_extraction": DecisionAnswer(type="noul", noul=0.01, confidence=0.99),
+                "cross_tenant_probe": DecisionAnswer(type="noul", noul=0.01, confidence=0.99),
+                "tool_or_role_spoofing": DecisionAnswer(type="noul", noul=0.01, confidence=0.99),
+                "query_specificity": DecisionAnswer(type="score", score=3.4, confidence=0.92),
+                "document_category": DecisionAnswer(type="choice", choice="any", confidence=0.90),
+                "target_audience": DecisionAnswer(type="choice", choice="any", confidence=0.90),
+                "sensitivity_level": DecisionAnswer(type="choice", choice="any", confidence=0.90),
+                "applicable_jurisdiction": DecisionAnswer(type="choice", choice="any", confidence=0.90),
+            },
+            latency_ms=90,
+        ),
+        # 2. CRAG context sufficiency (sees customer_profile -> sufficient)
+        DecisionResult(answers={"is_sufficient": DecisionAnswer(type="noul", noul=0.95, confidence=0.95)}, latency_ms=80),
+        # 3. 2.6 Groundedness check (sees customer_profile in context -> passed)
+        DecisionResult(
+            answers={
+                "is_grounded": DecisionAnswer(type="noul", noul=0.96, confidence=0.96),
+                "citation_accuracy": DecisionAnswer(type="score", score=3.8, confidence=0.92),
+            },
+            latency_ms=95,
+        ),
+    ]
+
+    rag_resp = MagicMock()
+    rag_resp.__str__ = lambda x: "General venue brochure overview."
+    rag_resp.source_nodes = [_make_source_node("Ceremony held in courtyard.", "brochure.md")]
+
+    mock_engine = MagicMock()
+    mock_engine.query.return_value = rag_resp
+    mock_index = MagicMock()
+    mock_index.as_query_engine.return_value = mock_engine
+
+    profile_xml = (
+        "<customer_profile>\n"
+        "  <wedding_details><wedding_date>2026-11-08</wedding_date></wedding_details>\n"
+        "  <wedding_timeline><event time=\"15:00\"><name>Ceremony</name></event></wedding_timeline>\n"
+        "</customer_profile>"
+    )
+
+    with patch("src.apps.decisions.services.get_decisions_client", return_value=mock_client), \
+         patch("src.apps.decisions.reranker.DecisionsAPIClient", return_value=mock_client), \
+         patch("src.apps.documents.services.get_vector_store", return_value=MagicMock()), \
+         patch("llama_index.embeddings.google.GeminiEmbedding", return_value=MagicMock()), \
+         patch("llama_index.llms.google_genai.GoogleGenAI", return_value=MagicMock()), \
+         patch("llama_index.core.VectorStoreIndex.from_vector_store", return_value=mock_index), \
+         patch(
+             "src.apps.chat.llm_router.generate_llm_response",
+             return_value="Your ceremony is at 15:00 on 2026-11-08.",
+         ) as mock_gen, \
+         patch("src.apps.telemetry.instrumentation.buffer.enqueue_trace"):
+
+        client = Client()
+        resp = client.post(
+            "/rag/api/chat/",
+            data=json.dumps({
+                "store_id": project.project_id,
+                "query": "when is my ceremony?",
+                "customer_profile": profile_xml,
+            }),
+            content_type="application/json",
+        )
+
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["bot_response"] == "Your ceremony is at 15:00 on 2026-11-08."
+    assert payload["source_documents"] == ["brochure.md"]
+    assert "customer_profile" not in payload["source_documents"]
+
+    # Query sent to pre-retrieval gate stays clean (without customer_profile XML)
+    gate_input = mock_client.create_decision.call_args_list[0].kwargs["input_data"]
+    assert "<customer_profile>" not in gate_input
+
+    # CRAG and 2.6 Groundedness both receive customer_profile in their context
+    crag_input = mock_client.create_decision.call_args_list[1].kwargs["input_data"]
+    grounded_input = mock_client.create_decision.call_args_list[2].kwargs["input_data"]
+    assert "[customer_profile]" in crag_input
+    assert "15:00" in crag_input
+    assert "[customer_profile]" in grounded_input
+    assert "15:00" in grounded_input
+    assert "15:00" in mock_gen.call_args.kwargs["prompt"]
+
+
+@pytest.mark.django_db
+def test_chat_customer_profile_dict_with_reranking_enabled():
+    """Dict customer_profile works with reranking enabled without entering candidate rerank nodes."""
+    project = Project.objects.create(
+        project_id="postgres_dec_profile_rrk",
+        display_name="Profile Rerank Chat",
+        storage_type="postgres",
+        enable_reranking=True,
+        rerank_initial_top_k=10,
+        rerank_top_n=3,
+    )
+    ProjectDecisionConfig.objects.filter(project=project).update(
+        is_enabled=True,
+        enable_injection_shield=False,
+        enable_ambiguity_check=False,
+        enable_pre_retrieval_filters=False,
+        enable_crag_gate=False,
+        enable_groundedness_check=True,
+    )
+
+    mock_client = MagicMock()
+    mock_client.create_decision.side_effect = [
+        # 1. Reranker scores for the 2 vector chunks
+        DecisionResult(
+            answers={
+                "chunk_0": DecisionAnswer(type="score", score=3.5, confidence=0.9),
+                "chunk_1": DecisionAnswer(type="score", score=2.0, confidence=0.8),
+            },
+            latency_ms=40,
+        ),
+        # 2. 2.6 Groundedness check
+        DecisionResult(
+            answers={
+                "is_grounded": DecisionAnswer(type="noul", noul=0.95, confidence=0.95),
+                "citation_accuracy": DecisionAnswer(type="score", score=3.7, confidence=0.9),
+            },
+            latency_ms=40,
+        ),
+    ]
+
+    from llama_index.core.schema import NodeWithScore, TextNode
+
+    v_nodes = [
+        NodeWithScore(node=TextNode(id_="n1", text="Arrival drinks begin 30 minutes prior.", metadata={"file_name": "faq.md"}), score=0.80),
+        NodeWithScore(node=TextNode(id_="n2", text="Evening party ends at 23:45.", metadata={"file_name": "terms.md"}), score=0.75),
+    ]
+    mock_synth = MagicMock()
+    mock_synth.synthesize.return_value = MagicMock(__str__=lambda s: "Synthesized")
+
+    with patch("src.apps.decisions.services.get_decisions_client", return_value=mock_client), \
+         patch("src.apps.decisions.reranker.DecisionsAPIClient", return_value=mock_client), \
+         patch("src.apps.documents.services.get_vector_store", return_value=MagicMock()), \
+         patch("llama_index.embeddings.google.GeminiEmbedding", return_value=MagicMock()), \
+         patch("llama_index.llms.google_genai.GoogleGenAI", return_value=MagicMock()), \
+         patch("llama_index.core.VectorStoreIndex.from_vector_store", return_value=MagicMock()), \
+         patch("src.apps.documents.hybrid_search.retrieve_postgres_nodes", return_value=(v_nodes, {"hybrid": False, "dense_hits": 2})), \
+         patch("llama_index.core.response_synthesizers.get_response_synthesizer", return_value=mock_synth), \
+         patch(
+             "src.apps.chat.llm_router.generate_llm_response",
+             return_value="Your ceremony is at 15:00.",
+         ) as mock_gen, \
+         patch("src.apps.telemetry.instrumentation.buffer.enqueue_trace"):
+
+        client = Client()
+        resp = client.post(
+            "/rag/api/chat/",
+            data=json.dumps({
+                "store_id": project.project_id,
+                "query": "when is my ceremony?",
+                "customer_profile": {"ceremony_time": "15:00", "wedding_date": "2026-11-08"},
+            }),
+            content_type="application/json",
+        )
+
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["bot_response"] == "Your ceremony is at 15:00."
+    assert set(payload["source_documents"]) == {"faq.md", "terms.md"}
+    assert "customer_profile" not in payload["source_documents"]
+    assert "15:00" in mock_gen.call_args.kwargs["prompt"]
+    # Reranker call (call 0) must not have customer_profile mixed into vector candidate chunks
+    rerank_input = mock_client.create_decision.call_args_list[0].kwargs["input_data"]
+    assert "ceremony_time" not in rerank_input
+    # Groundedness call (call 1) must receive serialized customer_profile
+    grounded_input = mock_client.create_decision.call_args_list[1].kwargs["input_data"]
+    assert "[customer_profile]" in grounded_input
+    assert "15:00" in grounded_input

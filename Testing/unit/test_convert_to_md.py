@@ -11,6 +11,7 @@ from scripts.convert_to_md import (
     format_csv_as_qa,
     format_csv_as_table,
     parse_csv_file,
+    parse_pdf_file,
     parse_source_file,
     collect_source_files,
     generate_compiled_markdown,
@@ -126,3 +127,57 @@ def test_collect_source_files_excludes_tmp_test_dir(tmp_path: Path):
     names = {f.name for f in files}
     assert "real.py" in names
     assert "junk.md" not in names
+
+
+def test_collect_source_files_includes_pdf(tmp_path: Path):
+    (tmp_path / "brochure.pdf").write_bytes(b"%PDF-1.4 dummy")
+    (tmp_path / "notes.md").write_text("# Notes", encoding="utf-8")
+
+    files = collect_source_files(tmp_path, recursive=True)
+    names = {f.name for f in files}
+    assert "brochure.pdf" in names
+    assert "notes.md" in names
+
+
+def test_parse_pdf_file_with_and_without_page_headings(tmp_path: Path, monkeypatch):
+    class _FakePage:
+        def __init__(self, text: str):
+            self._text = text
+
+        def extract_text(self) -> str:
+            return self._text
+
+    class _FakeMeta:
+        title = "Vasilias Wedding Brochure"
+
+    class _FakeReader:
+        def __init__(self, _path: str):
+            self.metadata = _FakeMeta()
+            self.pages = [
+                _FakePage("Welcome to Vasilias.\n\n\nCelebrate with us.   "),
+                _FakePage("   "),  # blank page skipped
+                _FakePage("Ceremony details\nCourtyard & Garden."),
+            ]
+
+    import pypdf
+
+    monkeypatch.setattr(pypdf, "PdfReader", _FakeReader)
+
+    pdf_file = tmp_path / "brochure-2028.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4 dummy")
+
+    doc_with_pages = parse_source_file(pdf_file, tmp_path)
+    assert doc_with_pages.source_type == "pdf"
+    assert doc_with_pages.title == "Vasilias Wedding Brochure"
+    assert "# Vasilias Wedding Brochure" in doc_with_pages.body
+    assert "## Page 1" in doc_with_pages.body
+    assert "## Page 2" not in doc_with_pages.body
+    assert "## Page 3" in doc_with_pages.body
+    assert "Celebrate with us." in doc_with_pages.body
+    assert "page_count: 3" in (doc_with_pages.frontmatter or "")
+
+    doc_single_section = parse_pdf_file(pdf_file, tmp_path, include_page_headings=False)
+    assert "# Vasilias Wedding Brochure" in doc_single_section.body
+    assert "## Page 1" not in doc_single_section.body
+    assert "Ceremony details" in doc_single_section.body
+    assert len(doc_single_section.sections) == 1

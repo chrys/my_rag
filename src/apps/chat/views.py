@@ -12,6 +12,7 @@ import json
 import time
 import uuid
 import logging
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -61,12 +62,25 @@ def _get_project_system_prompt(project: Project | None, store_id: str) -> str:
     return prompt_storage.get_prompt(store_id)
 
 
+def _serialize_customer_profile(raw_profile: Any) -> str:
+    """Normalize an optional customer_profile string or JSON object into prompt text."""
+    if raw_profile is None:
+        return ""
+    if isinstance(raw_profile, str):
+        return raw_profile.strip()
+    if isinstance(raw_profile, (dict, list)):
+        return json.dumps(raw_profile, indent=2, ensure_ascii=False).strip()
+    return str(raw_profile).strip()
+
+
 def _extract_source_documents(source_nodes) -> list[str]:
     """Return a deduplicated list of document names from engine source metadata."""
     document_names: list[str] = []
 
     for source in source_nodes or []:
         if isinstance(source, dict):
+            if source.get('is_customer_profile'):
+                continue
             document_name = (
                 source.get('document')
                 or source.get('name')
@@ -217,7 +231,7 @@ def chat(request):
         if system_prompt and str(system_prompt).strip() and str(system_prompt).strip() != str(additional_instructions).strip():
             api_instructions_parts.append(str(system_prompt).strip())
         api_instructions = "\n".join(api_instructions_parts)
-        customer_profile = data.get('customer_profile')
+        customer_profile_text = _serialize_customer_profile(data.get('customer_profile'))
         
         if not store_id or not query:
             return JsonResponse({'error': 'Missing store_id or query'}, status=400)
@@ -304,15 +318,20 @@ def chat(request):
                 return StreamingHttpResponse(greeting_stream(), content_type="text/event-stream")
         # Query the appropriate backend
         elif store_id.startswith('local_'):
+            local_query = (
+                f"Customer Profile:\n{customer_profile_text}\n\n{effective_query}"
+                if customer_profile_text
+                else effective_query
+            )
             try:
                 rag_engine = get_rag_engine(store_id)
-                bot_response = rag_engine.query(effective_query, system_prompt=effective_system_prompt)
+                bot_response = rag_engine.query(local_query, system_prompt=effective_system_prompt)
                 source_documents = _extract_source_documents(bot_response.get('source_nodes', [])) if isinstance(bot_response, dict) else []
                 if isinstance(bot_response, dict):
                     bot_response = bot_response.get('response', 'Error generating response.')
             except Exception:
                 from .llm_router import generate_llm_response
-                bot_response = generate_llm_response(prompt=effective_query, model_id=target_llm, system_prompt=effective_system_prompt)
+                bot_response = generate_llm_response(prompt=local_query, model_id=target_llm, system_prompt=effective_system_prompt)
                 source_documents = []
         elif store_id.startswith('rag_') or store_id.startswith('postgres_') or (project and project.storage_type == 'postgres'):
             from src.apps.decisions.services import execute_postgres_rag_with_decisions
@@ -324,6 +343,7 @@ def chat(request):
                 effective_query=effective_query,
                 effective_system_prompt=effective_system_prompt,
                 gate_result=gate_result,
+                customer_profile=customer_profile_text,
             )
             bot_response = pg_result["bot_response"]
             response = pg_result["response"]
@@ -339,9 +359,14 @@ def chat(request):
         else:
             google_store_id = project.external_store_id if project and project.external_store_id else store_id
             target_model = getattr(project, 'llm_model', 'gemini/gemini-2.5-flash-lite') if project else 'gemini/gemini-2.5-flash-lite'
+            gfs_query = (
+                f"Customer Profile:\n{customer_profile_text}\n\n{effective_query}"
+                if customer_profile_text
+                else effective_query
+            )
             bot_response = gfs.ask_store_question(
                 google_store_id,
-                effective_query,
+                gfs_query,
                 system_prompt=effective_system_prompt,
                 model=target_model
             )
@@ -358,9 +383,16 @@ def chat(request):
                     full_text_parts.append(bot_response)
                 else:
                     system_instruction = effective_system_prompt
-                    augmented_prompt = effective_query
+                    context_blocks = []
+                    if customer_profile_text:
+                        context_blocks.append(f"Customer Profile:\n{customer_profile_text}")
                     if source_documents:
-                        augmented_prompt = f"Context documents: {', '.join(source_documents)}\n\nQuery: {effective_query}"
+                        context_blocks.append(f"Context documents: {', '.join(source_documents)}")
+                    augmented_prompt = (
+                        f"{chr(10).join(context_blocks)}\n\nQuery: {effective_query}"
+                        if context_blocks
+                        else effective_query
+                    )
 
                     for chunk_event in stream_llm_response(prompt=augmented_prompt, model_id=target_llm, system_prompt=system_instruction, disable_thinking=getattr(project, 'disable_thinking', False) if project else False):
                         try:

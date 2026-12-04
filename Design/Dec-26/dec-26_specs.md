@@ -1,10 +1,10 @@
-Task 1 Monitor 
+# Task 1 Monitor (DONE)
 - Highlight the tab that is used, currently the Integration tab remains highlighted
 - prd task 1 
 - prd task 2 
 
 
-# Task 2 API changes
+# Task 2 API changes (DONE)
 
 Opened Feedback Triage (Thumbs-Down Triage Queue) and Verified Corrections (Submit Direct Correction, Active Corrections Table, Rollback Correction) endpoints to **Project Owners** with strict per-project ownership isolation, while preserving global access for staff/superusers.
 
@@ -46,3 +46,9 @@ Opened Feedback Triage (Thumbs-Down Triage Queue) and Verified Corrections (Subm
 - [`Testing/unit/api/test_rbac_permissions.py`](file:///Users/chrys/Projects/my_rag/Testing/unit/api/test_rbac_permissions.py): Added `TestIsAdminOrProjectOwner` unit tests (unauthenticated `False`, owned project allowed, cross-tenant and unassigned projects denied).
 - [`Testing/unit/evaluate/test_unified_api.py`](file:///Users/chrys/Projects/my_rag/Testing/unit/evaluate/test_unified_api.py): Added `test_project_owner_full_access_and_isolation_on_eval_triage` and `test_project_owner_full_access_and_isolation_on_eval_corrections` (covering unauthenticated `403`, owner-scoped list, `?is_active=true`, cross-tenant/unassigned isolation, direct `POST` creation with `approved_by_username`, and `rollback`).
 - Verified full suite (`DJANGO_ENV=testing .venv/bin/pytest Testing/unit Testing/regression -q --tb=short` → `822 passed`), OpenAPI YAML parsing, and `.venv/bin/python manage.py check -v 0`.
+
+# Task 3
+
+- Added support for an optional top-level `customer_profile` field (string XML/text or JSON object) on `POST /rag/api/chat/`.
+- External integrations (such as VasBot) can send client/booking data separately from `query`, allowing the assistant to use it for answer generation and pass **2.6 Groundedness** checks without keeping XML inside the user query or surfacing it as a document citation.
+- Updated both OpenAPI specs ([`Documentation/API/external_swagger.yaml`](file:///Users/chrys/Projects/my_rag/Documentation/API/external_swagger.yaml) and [`Documentation/API/swgger.yaml`](file:///Users/chrys/Projects/my_rag/Documentation/API/swgger.yaml)) to document `customer_profile` on `ChatQueryRequest`.

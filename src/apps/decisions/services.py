@@ -1314,6 +1314,7 @@ def execute_postgres_rag_with_decisions(
     effective_query: str,
     effective_system_prompt: str,
     gate_result: Optional[Dict[str, Any]] = None,
+    customer_profile: Optional[str] = None,
     client: Optional[DecisionsAPIClient] = None,
 ) -> Dict[str, Any]:
     """
@@ -1351,6 +1352,19 @@ def execute_postgres_rag_with_decisions(
             f"AUTHORITATIVE VERIFIED CORRECTIONS: If {VERIFIED_CORRECTIONS_FILENAME} appears in Retrieved Context, "
             "treat its Authoritative Verified Answer as the primary ground truth for that question."
         ).strip()
+
+    profile_chunks: List[Dict[str, Any]] = []
+    cleaned_profile = (customer_profile or "").strip()
+    if cleaned_profile:
+        profile_chunks.append({
+            "source": "customer_profile",
+            "file_name": "customer_profile",
+            "text": cleaned_profile,
+            "score": 1.0,
+            "is_customer_profile": True,
+        })
+
+    pinned_chunks = correction_chunks + profile_chunks
 
     resolved_config = _resolve_config(project=project)
     decisions_client = client or get_decisions_client()
@@ -1432,14 +1446,32 @@ def execute_postgres_rag_with_decisions(
             _record_hybrid_span(decision_spans, ret_meta)
         return ret_nodes, ret_meta
 
-    def _pin_corrections(chunks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        if not correction_chunks:
-            return chunks
-        return correction_chunks + [
-            chunk
-            for chunk in chunks
-            if chunk.get("source") != VERIFIED_CORRECTIONS_FILENAME
+    def _pin_context_chunks(chunks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        if not pinned_chunks:
+            return list(chunks or [])
+        excluded_sources = {VERIFIED_CORRECTIONS_FILENAME}
+        if profile_chunks:
+            excluded_sources.add("customer_profile")
+        return list(pinned_chunks) + [
+            dict(chunk)
+            for chunk in (chunks or [])
+            if chunk.get("source") not in excluded_sources and not chunk.get("is_customer_profile")
         ]
+
+    def _synthesize_with_context(chunks: Sequence[Dict[str, Any]]) -> str:
+        augmented_context = _format_chunks_text(chunks)
+        if not augmented_context:
+            return "Empty Response"
+        synth_prompt = (
+            f"Retrieved Context:\n{augmented_context}\n\n"
+            f"User Question: {effective_query}"
+        )
+        return generate_llm_response(
+            prompt=synth_prompt,
+            model_id=target_llm,
+            system_prompt=effective_system_prompt,
+            disable_thinking=disable_thinking,
+        )
 
     crag_already_executed = False
     if rerank_config.enabled:
@@ -1476,7 +1508,7 @@ def execute_postgres_rag_with_decisions(
         )
         final_nodes = postprocessor.postprocess_nodes(nodes, query_str=query)
         _record_rerank_span(decision_spans, postprocessor.last_metadata)
-        retrieved_chunks = _extract_source_chunks_from_nodes(final_nodes)
+        retrieved_chunks = _pin_context_chunks(_extract_source_chunks_from_nodes(final_nodes))
 
         # Pre-synthesis 2.5 Corrective RAG (CRAG) Gate with merged-pool reranking
         if resolved_config.is_enabled and resolved_config.enable_crag_gate and _format_chunks_text(retrieved_chunks):
@@ -1497,11 +1529,15 @@ def execute_postgres_rag_with_decisions(
 
             def _post_merge_rerank(merged_chunks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 nonlocal final_nodes
-                merged_nodes = _chunks_to_nodes(merged_chunks)
+                vector_only = [
+                    c for c in merged_chunks
+                    if not c.get("is_customer_profile") and c.get("source") != VERIFIED_CORRECTIONS_FILENAME
+                ]
+                merged_nodes = _chunks_to_nodes(vector_only)
                 reranked_pool = postprocessor.postprocess_nodes(merged_nodes, query_str=query)
                 _record_rerank_span(decision_spans, postprocessor.last_metadata)
                 final_nodes = reranked_pool
-                return _extract_source_chunks_from_nodes(final_nodes)
+                return _pin_context_chunks(_extract_source_chunks_from_nodes(final_nodes))
 
             crag_res = run_corrective_rag_loop(
                 query=query,
@@ -1515,26 +1551,16 @@ def execute_postgres_rag_with_decisions(
             )
             decision_spans.append(crag_res["span"])
             if crag_res["rewritten"] and crag_res["chunks"]:
-                retrieved_chunks = crag_res["chunks"]
+                retrieved_chunks = _pin_context_chunks(crag_res["chunks"])
                 if crag_res.get("web_fallback_used"):
-                    final_nodes = _chunks_to_nodes(retrieved_chunks)
+                    vector_chunks = [
+                        c for c in retrieved_chunks
+                        if not c.get("is_customer_profile") and c.get("source") != VERIFIED_CORRECTIONS_FILENAME
+                    ]
+                    final_nodes = _chunks_to_nodes(vector_chunks)
 
-        if correction_chunks:
-            retrieved_chunks = _pin_corrections(retrieved_chunks)
-            augmented_context = _format_chunks_text(retrieved_chunks)
-            if augmented_context:
-                corr_prompt = (
-                    f"Retrieved Context:\n{augmented_context}\n\n"
-                    f"User Question: {effective_query}"
-                )
-                bot_response = generate_llm_response(
-                    prompt=corr_prompt,
-                    model_id=target_llm,
-                    system_prompt=effective_system_prompt,
-                    disable_thinking=disable_thinking,
-                )
-            else:
-                bot_response = "Empty Response"
+        if pinned_chunks:
+            bot_response = _synthesize_with_context(retrieved_chunks)
             response = Response(response=bot_response, source_nodes=final_nodes)
         else:
             try:
@@ -1590,20 +1616,10 @@ def execute_postgres_rag_with_decisions(
         source_nodes = list(getattr(response, "source_nodes", []) or []) if response else []
         retrieved_chunks = _extract_source_chunks_from_nodes(source_nodes)
 
-        if correction_chunks:
-            retrieved_chunks = _pin_corrections(retrieved_chunks)
-            augmented_context = _format_chunks_text(retrieved_chunks)
-            if augmented_context:
-                corr_prompt = (
-                    f"Retrieved Context:\n{augmented_context}\n\n"
-                    f"User Question: {effective_query}"
-                )
-                bot_response = generate_llm_response(
-                    prompt=corr_prompt,
-                    model_id=target_llm,
-                    system_prompt=effective_system_prompt,
-                    disable_thinking=disable_thinking,
-                )
+        if pinned_chunks:
+            retrieved_chunks = _pin_context_chunks(retrieved_chunks)
+            if _format_chunks_text(retrieved_chunks):
+                bot_response = _synthesize_with_context(retrieved_chunks)
 
     # 2.5 Corrective RAG (CRAG) Sufficiency Gate (legacy post-synthesis path when reranking=OFF)
     if (
@@ -1635,19 +1651,9 @@ def execute_postgres_rag_with_decisions(
         )
         decision_spans.append(crag_res["span"])
         if crag_res["rewritten"] and crag_res["chunks"]:
-            retrieved_chunks = _pin_corrections(crag_res["chunks"])
-            augmented_context = _format_chunks_text(retrieved_chunks)
-            if augmented_context:
-                synth_prompt = (
-                    f"Retrieved Context:\n{augmented_context}\n\n"
-                    f"User Question: {effective_query}"
-                )
-                bot_response = generate_llm_response(
-                    prompt=synth_prompt,
-                    model_id=target_llm,
-                    system_prompt=effective_system_prompt,
-                    disable_thinking=disable_thinking,
-                )
+            retrieved_chunks = _pin_context_chunks(crag_res["chunks"])
+            if _format_chunks_text(retrieved_chunks):
+                bot_response = _synthesize_with_context(retrieved_chunks)
 
     if not bot_response or bot_response.strip().lower() == "empty response":
         bot_response = generate_llm_response(

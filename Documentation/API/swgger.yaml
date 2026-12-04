@@ -1887,6 +1887,12 @@ components:
           type: string
           description: Optional runtime instructions to augment the project's custom system prompt. Active only if `custom_prompt` and `allow_api_custom_prompt` are enabled for the project.
           example: "Format output in concise bullet points suitable for mobile display."
+        customer_profile:
+          description: Optional trusted client-side customer/booking context (string XML/text or JSON object) included during response synthesis, CRAG sufficiency evaluation, and Pre-Flight Groundedness verification without polluting vector retrieval or injection-shield scanning of `query`.
+          oneOf:
+            - type: string
+            - type: object
+          example: "<customer_profile><wedding_details><wedding_date>2026-11-08</wedding_date></wedding_details></customer_profile>"
 
     ChatQueryResponse:
       type: object

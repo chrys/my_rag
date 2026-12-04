@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-convert_to_md.py - Markdown & CSV Consolidation and LLM Context Preparation Tool.
+convert_to_md.py - Markdown, CSV & PDF Consolidation and LLM Context Preparation Tool.
 
-Aggregates Markdown (.md) and Spreadsheet (.csv) files from a directory or single file
-into structured, well-organized Markdown ready for LLM prompts, context windows,
-or RAG document stores.
+Aggregates Markdown (.md), Spreadsheet (.csv), and PDF (.pdf) files from a directory
+or single file into structured, well-organized Markdown ready for LLM prompts,
+context windows, or RAG document stores.
 
 For CSV files, it automatically recognizes Q&A / FAQ spreadsheets
 (columns: category, question, answer, notes) and structures them into semantic,
@@ -65,7 +65,7 @@ CODE_DEFAULT_EXCLUDES = [
     "*.pyc",
 ]
 
-SUPPORTED_EXTENSIONS = {".md", ".csv"}
+SUPPORTED_EXTENSIONS = {".md", ".csv", ".pdf"}
 
 EXTENSION_LANG_MAP = {
     ".py": "python",
@@ -459,6 +459,94 @@ def parse_csv_file(file_path: Path, base_dir: Path, csv_mode: str = "auto") -> M
     )
 
 
+def _clean_pdf_page_text(raw_text: str) -> str:
+    """Normalize extracted PDF page text while preserving paragraph breaks."""
+    lines = [line.rstrip() for line in (raw_text or "").splitlines()]
+    normalized = "\n".join(lines).strip()
+    return re.sub(r"\n{3,}", "\n\n", normalized)
+
+
+def parse_pdf_file(file_path: Path, base_dir: Path, include_page_headings: bool = True) -> MarkdownDoc:
+    """
+    Reads and extracts text from a PDF file into a structured MarkdownDoc.
+    """
+    try:
+        relative_path = str(file_path.relative_to(base_dir))
+    except ValueError:
+        relative_path = file_path.name
+
+    fallback_title = file_path.stem.replace("-", " ").replace("_", " ").title()
+
+    try:
+        from pypdf import PdfReader
+    except ImportError as exc:
+        err_body = f"# Error Reading PDF\n\n`pypdf` is required to convert `{file_path.name}`: {exc}"
+        return MarkdownDoc(
+            file_path=file_path,
+            relative_path=relative_path,
+            title=fallback_title,
+            body=err_body,
+            word_count=len(err_body.split()),
+            size_bytes=file_path.stat().st_size if file_path.exists() else 0,
+            source_type="pdf",
+        )
+
+    try:
+        reader = PdfReader(str(file_path))
+        meta = getattr(reader, "metadata", None)
+        raw_meta_title = getattr(meta, "title", None) if meta else None
+        meta_title = raw_meta_title.strip() if isinstance(raw_meta_title, str) else ""
+        if meta_title.lower() in {"", "untitled", file_path.name.lower()}:
+            doc_title = fallback_title
+        else:
+            doc_title = meta_title
+
+        pages = list(getattr(reader, "pages", []) or [])
+        body_lines: List[str] = [f"# {doc_title}", ""]
+        non_empty_pages = 0
+
+        for idx, page in enumerate(pages, 1):
+            cleaned_text = _clean_pdf_page_text(page.extract_text() or "")
+            if not cleaned_text:
+                continue
+            non_empty_pages += 1
+            if include_page_headings:
+                body_lines.append(f"## Page {idx}")
+                body_lines.append("")
+            body_lines.append(cleaned_text)
+            body_lines.append("")
+
+        if non_empty_pages == 0:
+            body_lines.append("_No extractable text found in PDF._")
+
+        body = "\n".join(body_lines).strip()
+    except Exception as exc:
+        doc_title = fallback_title
+        pages = []
+        body = f"# Error Reading PDF\n\nFailed to extract `{file_path.name}`: {exc}"
+
+    extracted_title, sections = extract_sections_and_title(body, doc_title)
+    size_bytes = len(body.encode("utf-8"))
+    word_count = len(body.split())
+    frontmatter = "\n".join([
+        f"source_file: \"{file_path.name}\"",
+        "source_type: \"pdf\"",
+        f"page_count: {len(pages)}",
+    ])
+
+    return MarkdownDoc(
+        file_path=file_path,
+        relative_path=relative_path,
+        title=extracted_title,
+        frontmatter=frontmatter,
+        sections=sections,
+        body=body,
+        word_count=word_count,
+        size_bytes=size_bytes,
+        source_type="pdf",
+    )
+
+
 def parse_code_file(file_path: Path, base_dir: Path) -> MarkdownDoc:
     """Reads a source code or config file and wraps it in a fenced Markdown code block."""
     try:
@@ -483,11 +571,18 @@ def parse_code_file(file_path: Path, base_dir: Path) -> MarkdownDoc:
     )
 
 
-def parse_source_file(file_path: Path, base_dir: Path, csv_mode: str = "auto") -> MarkdownDoc:
-    """Dispatches parsing based on file extension (.md, .csv, or source code)."""
+def parse_source_file(
+    file_path: Path,
+    base_dir: Path,
+    csv_mode: str = "auto",
+    pdf_page_headings: bool = True,
+) -> MarkdownDoc:
+    """Dispatches parsing based on file extension (.md, .csv, .pdf, or source code)."""
     ext = file_path.suffix.lower()
     if ext == ".csv":
         return parse_csv_file(file_path, base_dir, csv_mode=csv_mode)
+    if ext == ".pdf":
+        return parse_pdf_file(file_path, base_dir, include_page_headings=pdf_page_headings)
     if ext == ".md":
         return parse_markdown_file(file_path, base_dir)
     return parse_code_file(file_path, base_dir)
@@ -662,13 +757,13 @@ def generate_compiled_markdown(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Consolidate Markdown (.md) and Spreadsheet (.csv) files into a structured, LLM-ready context document or clean RAG markdown.",
+        description="Consolidate Markdown (.md), Spreadsheet (.csv), and PDF (.pdf) files into a structured, LLM-ready context document or clean RAG markdown.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
         "input_path",
         type=str,
-        help="Local path containing .md or .csv files, or a specific file.",
+        help="Local path containing .md, .csv, or .pdf files, or a specific file.",
     )
     parser.add_argument(
         "-o",
@@ -687,6 +782,12 @@ def main() -> int:
         choices=["auto", "qa", "table"],
         default="auto",
         help="Formatting mode for CSV files: 'auto' (detect Q&A columns), 'qa' (force Q&A cards), or 'table' (markdown table).",
+    )
+    parser.add_argument(
+        "--pdf-page-headings",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Include '## Page N' headings when converting PDF files. Use --no-pdf-page-headings for a single continuous section.",
     )
     parser.add_argument(
         "-r",
@@ -796,7 +897,15 @@ def main() -> int:
         raw_files.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
 
     # Parse documents
-    docs = [parse_source_file(f, base_dir, csv_mode=args.csv_mode) for f in raw_files]
+    docs = [
+        parse_source_file(
+            f,
+            base_dir,
+            csv_mode=args.csv_mode,
+            pdf_page_headings=args.pdf_page_headings,
+        )
+        for f in raw_files
+    ]
 
     if args.dry_run:
         print(f"Found {len(docs)} file(s) under '{input_path}':")
