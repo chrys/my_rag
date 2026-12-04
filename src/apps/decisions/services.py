@@ -7,7 +7,9 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from llama_index.core.embeddings import BaseEmbedding
 from llama_index.core.vector_stores import ExactMatchFilter, FilterCondition, MetadataFilters
+from pydantic import ConfigDict, PrivateAttr
 
 from src.apps.decisions.client import DecisionResult, DecisionsAPIClient, get_decisions_client
 from src.apps.decisions.models import (
@@ -1306,6 +1308,42 @@ def _chunks_to_nodes(chunks: Sequence[Dict[str, Any]]) -> List[Any]:
     return nodes
 
 
+class _PrecomputedQueryEmbedding(BaseEmbedding):
+    """Embedding wrapper that serves precomputed query vectors and delegates misses."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    _inner: Any = PrivateAttr()
+    _cache: Dict[str, List[float]] = PrivateAttr(default_factory=dict)
+
+    def __init__(
+        self,
+        inner: Any,
+        precomputed: Optional[Dict[str, List[float]]] = None,
+    ) -> None:
+        raw_batch = getattr(inner, "embed_batch_size", 10)
+        batch_size = raw_batch if isinstance(raw_batch, int) and raw_batch > 0 else 10
+        super().__init__(embed_batch_size=batch_size)
+        self._inner = inner
+        self._cache = {k: list(v) for k, v in (precomputed or {}).items() if v}
+
+    def _get_query_embedding(self, query: str) -> List[float]:
+        if query in self._cache:
+            return list(self._cache[query])
+        return self._inner.get_query_embedding(query)
+
+    async def _aget_query_embedding(self, query: str) -> List[float]:
+        if query in self._cache:
+            return list(self._cache[query])
+        return await self._inner.aget_query_embedding(query)
+
+    def _get_text_embedding(self, text: str) -> List[float]:
+        return self._inner.get_text_embedding(text)
+
+    async def _aget_text_embedding(self, text: str) -> List[float]:
+        return await self._inner.aget_text_embedding(text)
+
+
 def execute_postgres_rag_with_decisions(
     *,
     project: Optional[Project],
@@ -1315,6 +1353,7 @@ def execute_postgres_rag_with_decisions(
     effective_system_prompt: str,
     gate_result: Optional[Dict[str, Any]] = None,
     customer_profile: Optional[str] = None,
+    precomputed_embeddings: Optional[Dict[str, List[float]]] = None,
     client: Optional[DecisionsAPIClient] = None,
 ) -> Dict[str, Any]:
     """
@@ -1384,6 +1423,8 @@ def execute_postgres_rag_with_decisions(
         model_name="models/gemini-embedding-001",
         api_key=os.getenv("GOOGLE_API_KEY"),
     )
+    if precomputed_embeddings:
+        embed_model = _PrecomputedQueryEmbedding(embed_model, precomputed_embeddings)
     target_llm = getattr(project, "llm_model", "gemini/gemini-2.5-flash-lite") if project else "gemini/gemini-2.5-flash-lite"
     disable_thinking = getattr(project, "disable_thinking", False) if project else False
     canonical_model = normalize_model_id(target_llm)
@@ -1582,12 +1623,39 @@ def execute_postgres_rag_with_decisions(
                 not nodes or (hybrid_config.alpha > 0.0 and ret_meta.get("dense_hits", 0) == 0)
             ):
                 nodes, ret_meta = _retrieve_with_config(query, dense_query_text, None, top_k=5)
-            synthesizer = get_response_synthesizer(llm=llm, response_mode=mode)
-            response = synthesizer.synthesize(base_query, nodes=nodes)
-            bot_response = str(response) if response is not None else "Empty Response"
+            if pinned_chunks:
+                response = Response(response="", source_nodes=nodes)
+                bot_response = ""
+            else:
+                synthesizer = get_response_synthesizer(llm=llm, response_mode=mode)
+                response = synthesizer.synthesize(base_query, nodes=nodes)
+                bot_response = str(response) if response is not None else "Empty Response"
         except Exception as q_err:
             _translate_rag_error(q_err, canonical_model)
             response, bot_response = None, "Empty Response"
+    elif pinned_chunks:
+        retrieve_query_text = (
+            f"{effective_query}\n\nReference Context: {hyde_passage}"
+            if (use_hyde and hyde_passage)
+            else effective_query
+        )
+
+        def _run_retriever(active_filters: Optional[MetadataFilters]) -> List[Any]:
+            retriever_kwargs: Dict[str, Any] = {"similarity_top_k": 5}
+            if active_filters is not None:
+                retriever_kwargs["filters"] = active_filters
+            retriever = index.as_retriever(**retriever_kwargs)
+            try:
+                return list(retriever.retrieve(retrieve_query_text) or [])
+            except Exception as q_err:
+                _translate_rag_error(q_err, canonical_model)
+                return []
+
+        retrieved_nodes = _run_retriever(metadata_filters)
+        if metadata_filters is not None and not retrieved_nodes:
+            retrieved_nodes = _run_retriever(None)
+        response = Response(response="", source_nodes=retrieved_nodes)
+        bot_response = ""
     else:
         engine_query_text = (
             f"{base_query}\n\nReference Context: {hyde_passage}"

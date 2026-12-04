@@ -12,6 +12,7 @@ import json
 import time
 import uuid
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -71,6 +72,26 @@ def _serialize_customer_profile(raw_profile: Any) -> str:
     if isinstance(raw_profile, (dict, list)):
         return json.dumps(raw_profile, indent=2, ensure_ascii=False).strip()
     return str(raw_profile).strip()
+
+
+def _prefetch_query_embedding(query_text: str) -> list[float] | None:
+    """Prefetch the query vector via pure HTTP I/O (safe to overlap with pre-retrieval gates)."""
+    if not query_text:
+        return None
+    try:
+        import os
+        from llama_index.embeddings.google import GeminiEmbedding
+
+        embed_model = GeminiEmbedding(
+            model_name="models/gemini-embedding-001",
+            api_key=os.getenv("GOOGLE_API_KEY"),
+        )
+        vec = embed_model.get_query_embedding(query_text)
+        if isinstance(vec, list) and vec and all(isinstance(v, (int, float)) for v in vec):
+            return list(vec)
+    except Exception as exc:
+        logger.debug("Query embedding prefetch skipped: %s", exc)
+    return None
 
 
 def _extract_source_documents(source_nodes) -> list[str]:
@@ -279,14 +300,47 @@ def chat(request):
         )
 
         # Pre-Retrieval Intent Classification, Prompt Shield, Ambiguity & Filter Gates
+        # Overlap GeminiEmbedding HTTP prefetch with the pre-retrieval Decisions gate for Postgres
         target_llm = getattr(project, 'llm_model', 'gemini/gemini-2.5-flash-lite') if project else 'gemini/gemini-2.5-flash-lite'
-        intent_result, gate_result, decision_spans = _resolve_pre_retrieval_decision(
-            query=query,
-            project=project,
-            store_id=store_id,
-            api_instructions=api_instructions,
-            intent_model=target_llm,
+        is_pg = bool(
+            (store_id and (store_id.startswith('rag_') or store_id.startswith('postgres_')))
+            or (project and project.storage_type == 'postgres')
         )
+        can_prefetch = is_pg and not (project and getattr(project, 'use_hyde', False))
+        if project and (getattr(project, 'enable_reranking', False) or getattr(project, 'enable_hybrid_search', False)) or customer_profile_text:
+            prefetch_text = effective_query
+        else:
+            prefetch_text = f"System Context: {effective_system_prompt}\n\nQuery: {effective_query}"
+
+        precomputed_embeddings: dict[str, list[float]] | None = None
+        if can_prefetch and prefetch_text:
+            executor = ThreadPoolExecutor(max_workers=1)
+            embed_future = executor.submit(_prefetch_query_embedding, prefetch_text)
+            try:
+                intent_result, gate_result, decision_spans = _resolve_pre_retrieval_decision(
+                    query=query,
+                    project=project,
+                    store_id=store_id,
+                    api_instructions=api_instructions,
+                    intent_model=target_llm,
+                )
+                if intent_result.get('requires_retrieval', True):
+                    try:
+                        prefetched_vec = embed_future.result(timeout=5.0)
+                        if prefetched_vec:
+                            precomputed_embeddings = {prefetch_text: prefetched_vec}
+                    except Exception:
+                        pass
+            finally:
+                executor.shutdown(wait=False)
+        else:
+            intent_result, gate_result, decision_spans = _resolve_pre_retrieval_decision(
+                query=query,
+                project=project,
+                store_id=store_id,
+                api_instructions=api_instructions,
+                intent_model=target_llm,
+            )
         groundedness_verified = False
 
         if not intent_result.get('requires_retrieval', True) and intent_result.get('response'):
@@ -344,6 +398,7 @@ def chat(request):
                 effective_system_prompt=effective_system_prompt,
                 gate_result=gate_result,
                 customer_profile=customer_profile_text,
+                precomputed_embeddings=precomputed_embeddings,
             )
             bot_response = pg_result["bot_response"]
             response = pg_result["response"]

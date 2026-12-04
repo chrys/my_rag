@@ -150,7 +150,7 @@ def test_execute_postgres_rag_hybrid_hyde_isolation_synthesis_fallback_crag_and_
     assert retrieve_calls[0]["filters"] is filters
     assert retrieve_calls[1]["filters"] is None
     assert retrieve_calls[2]["query"] == "Clause 14.2 rewritten"
-    assert ("mode", "refine") in synth_calls
+    assert synth_calls == []
     assert isinstance(res["response"], Response)
     assert res["bot_response"] == "Verified hybrid answer"
     assert res["retrieved_chunks"][0]["source"] == "verified_corrections.md"
@@ -204,3 +204,50 @@ def test_execute_postgres_rag_alpha_zero_preserves_metadata_filters(monkeypatch)
     assert len(retrieve_calls) == 1
     assert retrieve_calls[0]["filters"] is filters
     assert res["bot_response"] == "Sparse filtered answer"
+
+
+def test_execute_postgres_rag_hybrid_preserves_response_mode_without_pinned_chunks(monkeypatch):
+    """When enable_hybrid_search=True and no pinned chunks exist, get_response_synthesizer uses project.response_mode."""
+    project = _make_project(
+        project_id="pg_dec_mode",
+        enable_hybrid_search=True,
+        response_mode="refine",
+    )
+
+    monkeypatch.setattr("src.apps.documents.services.get_vector_store", lambda sid, **kw: MagicMock())
+    monkeypatch.setattr("llama_index.embeddings.google.GeminiEmbedding", lambda **kw: MagicMock())
+    monkeypatch.setattr("llama_index.core.VectorStoreIndex.from_vector_store", lambda vs, embed_model=None: MagicMock())
+    monkeypatch.setattr("src.apps.evaluate.feedback_triage_services.get_matching_verified_corrections", lambda p, q: [])
+    monkeypatch.setattr("src.apps.evaluate.feedback_triage_services.build_verified_correction_chunks", lambda m: [])
+    monkeypatch.setattr(
+        "src.apps.decisions.services._resolve_config",
+        lambda project=None: SimpleNamespace(is_enabled=False, enable_crag_gate=False, enable_groundedness_check=False),
+    )
+    monkeypatch.setattr(
+        "src.apps.documents.hybrid_search.retrieve_postgres_nodes",
+        lambda index, query, **kw: ([_make_node("h1")], {"dense_hits": 1, "sparse_hits": 1, "fused_count": 1, "fallback_to_dense": False, "latency_ms": 5.0}),
+    )
+
+    synth_calls = []
+
+    class FakeSynthesizer:
+        def synthesize(self, query_str, nodes=None):
+            synth_calls.append((query_str, nodes))
+            return Response(response="Synthesized hybrid reply", source_nodes=nodes or [])
+
+    def _fake_get_synthesizer(llm=None, response_mode="compact"):
+        synth_calls.append(("mode", response_mode))
+        return FakeSynthesizer()
+
+    monkeypatch.setattr("llama_index.core.response_synthesizers.get_response_synthesizer", _fake_get_synthesizer)
+
+    res = execute_postgres_rag_with_decisions(
+        project=project,
+        store_id="pg_dec_mode",
+        query="Clause 14.2",
+        effective_query="Clause 14.2",
+        effective_system_prompt="Be concise.",
+    )
+
+    assert ("mode", "refine") in synth_calls
+    assert res["bot_response"] == "Synthesized hybrid reply"
